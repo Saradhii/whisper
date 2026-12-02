@@ -16,7 +16,8 @@
     "bench:prefill": "vitest run --config vitest.bench.config.ts && node scripts/prefill-bench.mjs",
     "check": "npm run typecheck && npm run lint && npm run test",
     "build:apk": "npm run check && expo prebuild --platform android --clean --no-install && cd android && ./gradlew assembleRelease --console=plain -q",
-    "postinstall": "patch-package"
+    "postinstall": "patch-package",
+    "bench:turn": "vitest run --config vitest.latency.config.ts --reporter=verbose"
   },
   "dependencies": {
     "@dr.pogodin/react-native-fs": "^2.39.2",
