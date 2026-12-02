@@ -44,6 +44,8 @@ describe('day words in date arguments', () => {
       const day = isoDay('day');
       expect(isoDate(day.parse('friday'))).toBe('2026-08-14');
       expect(isoDate(day.parse('2026-09-30'))).toBe('2026-09-30');
+      // A table entry copied whole, as the real model did.
+      expect(isoDate(day.parse('Friday 2026-08-14'))).toBe('2026-08-14');
       expect(() => day.parse('someday')).toThrow(/YYYY-MM-DD/);
     } finally {
       setDayClock(null);

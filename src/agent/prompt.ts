@@ -165,14 +165,14 @@ export function toolPromptReserve(tools: AnyTool[], now: Date = new Date()): num
  * models' nCtx 8192 this still leaves ~4900 tokens of history — about four
  * times the 1280 the 4096-era arithmetic was written against.
  *
- * RAISED from 3286 to 3292 (2026-12-02) for day words in date arguments: each
+ * RAISED from 3286 to 3295 (2026-12-02) for day words in date arguments: each
  * isoDay field now describes itself as `today/tomorrow/weekday/YYYY-MM-DD`,
- * which costs 6 tokens of history once and saves ~9 DECODE tokens per date on
+ * which costs 9 tokens of history once and saves ~9 DECODE tokens per date on
  * every date tool call — "tomorrow" is one token where "2026-08-11" is ten,
  * because Qwen tokenizes digits singly. See isoDay in toolDefs.ts and
  * docs/perf/turn-bench.md for the measured effect.
  */
-export const TOOL_PROMPT_RESERVE = 3292;
+export const TOOL_PROMPT_RESERVE = 3295;
 
 /**
  * Each tool as name + description + argument list (`?` marks optional).

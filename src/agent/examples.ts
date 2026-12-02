@@ -72,7 +72,7 @@ export const WORKED_EXAMPLES: WorkedExample[] = [
       {
         call:
           '{"tool": "list_calendar_events", "arguments": ' +
-          '{"start": "today", "end": "sunday"}}',
+          '{"start": "2026-03-02", "end": "2026-03-08"}}',
         result: '- Intoglo tech meeting — 2026-03-04, 16:00',
       },
     ],

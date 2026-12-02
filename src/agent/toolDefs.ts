@@ -77,9 +77,14 @@ export const isoDay = (field: string) =>
     // sees but a developer does.
     .describe('today/tomorrow/weekday/YYYY-MM-DD')
     .transform((s, ctx) => {
-      const word = resolveDayWord(s, dayClock ?? new Date());
-      if (word) return word;
-      const m = /^\s*(\d{4})-(\d{2})-(\d{2})/.exec(s);
+      // A date ANYWHERE in the value wins, so a whole table entry copied
+      // verbatim — "Friday 2026-08-14", observed from the real model — is
+      // read as the date it carries rather than refused.
+      const m = /(\d{4})-(\d{2})-(\d{2})/.exec(s);
+      if (!m) {
+        const word = resolveDayWord(s, dayClock ?? new Date());
+        if (word) return word;
+      }
       const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(NaN);
       if (isNaN(+d)) {
         ctx.addIssue({
