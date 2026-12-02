@@ -10,7 +10,8 @@ import { describe, expect, it } from 'vitest';
 import type { AgentMessage } from '@/src/engines/types';
 
 import { replayEngine, scriptedEngine, type FixtureEngine } from './engine';
-import { runScenario, scoreAll } from './run';
+import { runScenario, scoreAll, type RunOptions } from './run';
+import { buildFakeTools } from './tools';
 import { hashMessages, ScenarioSchema, TrajectorySchema, type Scenario, type Trajectory } from './types';
 
 const NOW = '2026-08-12T09:15';
@@ -33,9 +34,11 @@ function alarmScenario(patch: Record<string, unknown> = {}): Scenario {
       },
     ],
     expectWorld: { alarms: [{ hour: 7, minute: 0 }] },
+    // Two entries, not three: set_alarm is `terminal` and "set an alarm for
+    // 7am" is a single ask, so a successful call ends planning and the loop
+    // never asks for the `{"respond": true}` that used to sit between them.
     script: [
       { text: '{"tool": "set_alarm", "arguments": {"hour": 7, "minute": 0}}' },
-      { text: '{"respond": true}' },
       { text: 'Done — your alarm is set for 7:00 AM.' },
     ],
     ...patch,
@@ -43,6 +46,18 @@ function alarmScenario(patch: Record<string, unknown> = {}): Scenario {
 }
 
 const engineFor = (s: Scenario) => scriptedEngine(s.script, { scenarioId: s.id });
+
+/**
+ * The fake registry with every `terminal` flag cleared, so the loop plans again
+ * after each call. For tests whose subject is what the RUNNER makes of a second
+ * decision (an extra call, a suppressed repeat): with set_alarm terminal, a
+ * successful first call would end planning before that decision is ever asked
+ * for. The paths they score are still reachable in production — on any
+ * request that is not a single ask.
+ */
+const replanning: RunOptions = {
+  buildTools: (world, now) => buildFakeTools(world, now).map((t) => ({ ...t, terminal: false })),
+};
 
 /** Failures of the first turn, plus anything scenario-scoped folded into it. */
 const failures = async (s: Scenario) => (await runScenario(s, engineFor(s))).turns[0]!.score.failures;
@@ -59,7 +74,7 @@ describe('runScenario — a scenario that should pass, passes', () => {
       toolCorrect: true,
       argsCorrect: true,
       answerCorrect: true,
-      steps: 2,
+      steps: 1,
     });
     expect(run.world.alarms).toEqual([{ hour: 7, minute: 0 }]);
     expect(run.drifted).toBe(0);
@@ -108,7 +123,6 @@ describe('runScenario — a scenario that should pass, passes', () => {
       ],
       script: [
         { text: '{"tool": "set_alarm", "arguments": {"hour": 7, "minute": 0}}' },
-        { text: '{"respond": true}' },
         { text: 'Alarm set for 7:00 AM.' },
         { text: '{"respond": true}' },
         { text: 'Any time.' },
@@ -116,7 +130,7 @@ describe('runScenario — a scenario that should pass, passes', () => {
     });
     const run = await runScenario(s, spyOn(engineFor(s), seen));
     expect(run.turns.every((t) => t.score.completed)).toBe(true);
-    const secondTurn = seen[3]!.map((m) => m.content).join('\n');
+    const secondTurn = seen[2]!.map((m) => m.content).join('\n');
     expect(secondTurn).toContain('Alarm set for 7:00 AM.');
   });
 });
@@ -151,7 +165,6 @@ describe('runScenario — each assertion class fails when it should', () => {
       expectWorld: { alarms: [{ hour: 19, minute: 0 }] },
       script: [
         { text: '{"tool": "set_alarm", "arguments": {"hour": 19, "minute": 0}}' },
-        { text: '{"respond": true}' },
         { text: 'Done — your alarm is set.' },
       ],
     });
@@ -166,7 +179,6 @@ describe('runScenario — each assertion class fails when it should', () => {
     const s = alarmScenario({
       script: [
         { text: '{"tool": "set_alarm", "arguments": {"hour": 7, "minute": 0}}' },
-        { text: '{"respond": true}' },
         { text: 'I will set an alarm for 7:00 AM.' },
       ],
     });
@@ -181,7 +193,6 @@ describe('runScenario — each assertion class fails when it should', () => {
     const s = alarmScenario({
       script: [
         { text: '{"tool": "set_alarm", "arguments": {"hour": 7, "minute": 0}}' },
-        { text: '{"respond": true}' },
         { text: 'All done.' },
       ],
     });
@@ -198,7 +209,7 @@ describe('runScenario — each assertion class fails when it should', () => {
       ],
     };
     const strict = alarmScenario(extra);
-    const strictScore = (await runScenario(strict, engineFor(strict))).turns[0]!.score;
+    const strictScore = (await runScenario(strict, engineFor(strict), replanning)).turns[0]!.score;
     expect(strictScore.toolCorrect).toBe(false);
     expect(strictScore.failures).toContainEqual(expect.stringContaining('unexpected extra call: set_alarm'));
 
@@ -216,7 +227,7 @@ describe('runScenario — each assertion class fails when it should', () => {
         },
       ],
     });
-    expect((await runScenario(lenient, engineFor(lenient))).turns[0]!.score.completed).toBe(true);
+    expect((await runScenario(lenient, engineFor(lenient), replanning)).turns[0]!.score.completed).toBe(true);
   });
 
   it('fails on a WORLD that does not match, however confident the answer was', async () => {
@@ -249,7 +260,8 @@ describe('runScenario — each assertion class fails when it should', () => {
         { text: 'Alarm set.' },
       ],
     });
-    expect(await failures(s)).toContainEqual(expect.stringContaining('world.alarms: expected 1 item(s), got 2'));
+    const run = await runScenario(s, engineFor(s), replanning);
+    expect(run.turns[0]!.score.failures).toContainEqual(expect.stringContaining('world.alarms: expected 1 item(s), got 2'));
   });
 
   it('fails on a STALE promptHash by reporting drift, without losing the score', async () => {
@@ -324,7 +336,7 @@ describe('runScenario — what counts as a call', () => {
         { text: 'Done — your alarm is set for 7:00 AM.' },
       ],
     });
-    const run = await runScenario(s, engineFor(s));
+    const run = await runScenario(s, engineFor(s), replanning);
     expect(run.turns[0]!.calls).toHaveLength(1);
     expect(run.turns[0]!.score.completed).toBe(true);
   });
@@ -374,7 +386,6 @@ describe('scoreAll', () => {
       id: 'alarm-wrong-hour',
       script: [
         { text: '{"tool": "set_alarm", "arguments": {"hour": 19, "minute": 0}}' },
-        { text: '{"respond": true}' },
         { text: 'Done — your alarm is set for 7:00 AM.' },
       ],
     });
@@ -386,7 +397,7 @@ describe('scoreAll', () => {
       toolCorrect: 2,
       argsCorrect: 1,
       answerCorrect: 2,
-      meanSteps: 2,
+      meanSteps: 1,
       drifted: 0,
     });
   });
@@ -407,7 +418,7 @@ describe('scoreAll', () => {
       generations: recorded.generations.map((g) => ({ ...g, promptHash: 'deadbeef' })),
     });
     const report = await scoreAll([s], () => replayEngine(stale, { scenarioId: s.id }));
-    expect(report.drifted).toBe(3);
+    expect(report.drifted).toBe(2); // one plan, one answer
     expect(report.completed).toBe(1);
   });
 });

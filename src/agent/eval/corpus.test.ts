@@ -43,7 +43,10 @@ const FLOOR = {
   toolCorrect: 82,
   argsCorrect: 82,
   answerCorrect: 82,
-  meanStepsCeiling: 2.2,
+  // 2.2 → 1.4 with the post-tool planning skip (loop.ts endsPlanning): the
+  // corpus measured 1.83 before it and 1.39 after. Pinned close so a change
+  // that quietly brings back the post-tool {"respond": true} goes red.
+  meanStepsCeiling: 1.4,
 } as const;
 
 function table(report: ScoreReport): string {

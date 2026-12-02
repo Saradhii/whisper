@@ -23,6 +23,7 @@ import * as Recorder from './eval/recorder';
 import { divergence, promptSize } from './eval/promptSize';
 import { buildToolGrammar, parseDecision } from './grammar';
 import { skipsPlanning } from './fastPath';
+import { isSingleIntent, requestsAction } from './singleIntent';
 import { agentPrefix, answerNote, planInstruction, turnReference } from './prompt';
 import * as Trace from './trace';
 import { setDayClock } from './toolDefs';
@@ -163,6 +164,9 @@ type Outcome =
   /** The decision was unusable (unknown tool); let the planner try again. */
   | 'rejected';
 
+/** How a call that reached the tool (or the confirmation card) settled. */
+type CallStatus = 'done' | 'denied' | 'error';
+
 /** Order-independent identity for a call, so `{a,b}` and `{b,a}` are one call. */
 function signature(name: string, args: Record<string, unknown>): string {
   const stable = (v: unknown): string => {
@@ -249,6 +253,9 @@ export async function runAgent(
   // Decided here rather than at the loop, because it also decides whether the
   // turn needs a reference block at all.
   const plans = !skipsPlanning(lastRequest);
+  // Whether a terminal tool's success may end planning — see endsPlanning.
+  const singleIntent = isSingleIntent(lastRequest);
+  const asksForAction = requestsAction(lastRequest);
 
   // THE PROMPT IS APPEND-ONLY FROM HERE DOWN. `messages` is built once and only
   // ever grown; each generation renders it plus ONE trailing instruction. That
@@ -333,12 +340,12 @@ export async function runAgent(
     name: string,
     args: Record<string, unknown>,
     raw: string,
-  ): Promise<Outcome> => {
+  ): Promise<{ outcome: Outcome; status?: CallStatus }> => {
     const tool = byName.get(name);
     if (!tool) {
       Trace.add('warn', `unknown tool: ${name}`);
       record(raw, name, 'that tool does not exist. Use one from the list, or answer.');
-      return 'rejected';
+      return { outcome: 'rejected' };
     }
 
     // --- repeat suppression -------------------------------------------------
@@ -371,17 +378,17 @@ export async function runAgent(
         name,
         `this call was already made and it returned: ${clampResult(outcomes.get(sig) ?? '', MIN_RESULT_TOKENS)}. Do not call it again; answer using that.`,
       );
-      return 'exhausted';
+      return { outcome: 'exhausted' };
     }
     if (prior === 'failed' && used >= 2) {
       Trace.add('warn', `${name} failed twice — not retrying`, { detail: raw });
       record(raw, name, 'this call has already failed twice. Tell the user it did not work.');
-      return 'exhausted';
+      return { outcome: 'exhausted' };
     }
     if (used >= MAX_CALLS_PER_TOOL) {
       Trace.add('warn', `${name} hit its per-turn call limit`, { detail: raw });
       record(raw, name, 'you have called this tool enough times. Answer with what you have.');
-      return 'exhausted';
+      return { outcome: 'exhausted' };
     }
     callCount.set(name, used + 1);
 
@@ -390,7 +397,7 @@ export async function runAgent(
     // Recorder bookkeeping only. `toolMs` stays 0 for a denial: that time is
     // the user reading a confirmation card, and folding it into the tool budget
     // would make the Phase 2 latency numbers meaningless.
-    let status: 'done' | 'denied' | 'error' = 'done';
+    let status: CallStatus = 'done';
     let toolMs = 0;
     if (tool.requiresConfirmation && !(await confirm(label, name))) {
       onEvent({ type: 'tool', name, label, status: 'denied' });
@@ -434,7 +441,34 @@ export async function runAgent(
     outcomes.set(sig, result);
     Recorder.toolCall(name, args, status, result, toolMs);
     record(raw, name, result);
-    return 'acted';
+    return { outcome: 'acted', status };
+  };
+
+  /**
+   * May this call end planning? Only when re-planning is PROVABLY pointless:
+   *
+   *   - the tool is `terminal` (one success satisfies an ask; its result feeds
+   *     nothing — the per-tool reasoning is in toolDefs.ts),
+   *   - the call SUCCEEDED. A denial must plan again so the planner can choose
+   *     to respond rather than retry; an error must plan again because a retry
+   *     (or a different tool) may still satisfy the request,
+   *   - the request is a single ask (singleIntent.ts — conjunctions, lists, a
+   *     second sentence all keep planning), and
+   *   - for a READ, the request names no action: "email Priya my schedule" is
+   *     one ask whose calendar read is only the first step.
+   *
+   * On exactly that shape the planner's next output is {"respond": true}, a
+   * whole generation (~1-2s) spent to say so. Everything else keeps planning.
+   * This is the same asymmetry as fastPath.ts: a miss costs one generation, a
+   * false skip silently drops the rest of a request — and the answer, being
+   * unconstrained, could then claim it. Note the answer prompt now ends on the
+   * tool result rather than replacing a planning instruction, exactly as on
+   * the 'exhausted' path below; that is new tokens either way, not lost cache.
+   */
+  const endsPlanning = (name: string, status: CallStatus | undefined): boolean => {
+    const tool = byName.get(name);
+    if (!tool?.terminal || status !== 'done' || !singleIntent) return false;
+    return !!tool.mutates || !asksForAction;
   };
 
   /** Plan once, surface the decision, and act on it. Returns false to stop. */
@@ -465,7 +499,15 @@ export async function runAgent(
     }
     if (decision.kind === 'respond') return false;
 
-    return (await execute(decision.name, decision.arguments, res.text)) !== 'exhausted';
+    const { outcome, status } = await execute(decision.name, decision.arguments, res.text);
+    if (outcome === 'acted' && endsPlanning(decision.name, status)) {
+      Trace.add('plan', 'skipped post-tool planning — terminal tool, single intent', {
+        detail: `${decision.name} :: ${lastRequest}`,
+        ms: 0,
+      });
+      return false;
+    }
+    return outcome !== 'exhausted';
   };
 
   // --- plan: constrained decisions, no streaming (the output is control JSON) -
@@ -515,7 +557,8 @@ export async function runAgent(
   // characters and nothing else.
   //
   // The exception is a turn that ended WITHOUT a final {"respond": true}:
-  // repeat suppression returned 'exhausted', or MAX_STEPS ran out. Then a
+  // repeat suppression returned 'exhausted', MAX_STEPS ran out, or a terminal
+  // tool ended planning (endsPlanning) — the commonest of the three. Then a
   // decision and a result sit where the planning prompt had its instruction,
   // and those get evaluated here instead. That is not waste — they are new
   // either way — but it is why a cache log can show the answer phase diverging

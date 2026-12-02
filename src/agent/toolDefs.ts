@@ -161,9 +161,35 @@ function def<S extends z.ZodRawShape>(d: {
   label: (args: z.infer<z.ZodObject<S>>) => string;
   requiresConfirmation?: boolean;
   mutates?: boolean;
+  /** One successful call satisfies a single-intent request — see AnyTool. */
+  terminal?: boolean;
 }) {
   return d;
 }
+
+// TERMINAL, tool by tool. The question each line answers is "can a single
+// request with no conjunction in it need ANOTHER tool after this one
+// succeeded?" — if yes, it is not terminal, because skipping the plan then
+// drops the rest of the request without a word.
+//
+//   create_calendar_event, schedule_reminder, set_alarm — the action IS the
+//     request; nothing reads their confirmation text.
+//   list_calendar_events, get_battery, search_phone_media — the result is the
+//     answer. "Email Priya my schedule" would feed a composer, which is why the
+//     loop also refuses to skip after a READ when the request names an action
+//     (`requestsAction` in singleIntent.ts).
+//   dial_number, compose_sms, compose_email, open_maps, open_url,
+//     write_clipboard, set_brightness, toggle_torch — last step of any chain;
+//     the user finishes the action in another app, or there is nothing to do.
+//   NOT search_contacts — its number/email is the input to dial/sms/email
+//     (multi-contact-then-*).
+//   NOT web_search — "links rather than the answer" must be fetched next
+//     (web-search-then-fetch, web-search-links-guarded).
+//   NOT web_fetch — a page read can lead to another fetch, or to open_url.
+//   NOT get_location — "what's the weather here" / "petrol pump near me" is one
+//     intent whose second step is a web_search or open_maps on the coordinates.
+//   NOT read_clipboard — "open the link I copied" is one intent whose second
+//     step is open_url on the clipboard text.
 
 export const TOOL_DEFS = {
   // --- calendar & reminders ---
@@ -181,6 +207,7 @@ export const TOOL_DEFS = {
     label: (a) => `Create “${a.title}” · ${at(atTime(a.date, a.hour, a.minute))}`,
     requiresConfirmation: true,
     mutates: true,
+    terminal: true,
   }),
   list_calendar_events: def({
     description:
@@ -190,6 +217,7 @@ export const TOOL_DEFS = {
       day(a.start) === day(a.end)
         ? `Read calendar · ${day(a.start)}`
         : `Read calendar · ${day(a.start)} → ${day(a.end)}`,
+    terminal: true,
   }),
   schedule_reminder: def({
     description: 'Schedule a reminder notification on a given day at a given time.',
@@ -202,6 +230,7 @@ export const TOOL_DEFS = {
     label: (a) => `Remind “${a.message}” · ${at(atTime(a.date, a.hour, a.minute))}`,
     requiresConfirmation: true,
     mutates: true,
+    terminal: true,
   }),
   set_alarm: def({
     description: 'Set an alarm in the system clock app.',
@@ -213,6 +242,7 @@ export const TOOL_DEFS = {
     label: (a) => `Set alarm ${a.hour}:${String(a.minute).padStart(2, '0')}`,
     requiresConfirmation: true,
     mutates: true,
+    terminal: true,
   }),
   // --- contacts & communication ---
   search_contacts: def({
@@ -232,12 +262,14 @@ export const TOOL_DEFS = {
     params: z.object({ phone: z.string() }),
     label: (a) => `Open dialer for ${a.phone}`,
     mutates: true,
+    terminal: true,
   }),
   compose_sms: def({
     description: 'Open the SMS composer prefilled with recipient and message (the user sends it).',
     params: z.object({ phone: z.string(), message: z.string() }),
     label: (a) => `Compose SMS to ${a.phone}`,
     mutates: true,
+    terminal: true,
   }),
   compose_email: def({
     description: 'Open the email composer prefilled (the user sends it).',
@@ -248,18 +280,21 @@ export const TOOL_DEFS = {
     }),
     label: (a) => `Compose email to ${a.to}`,
     mutates: true,
+    terminal: true,
   }),
   open_maps: def({
     description: 'Open the maps app searching for a place or address.',
     params: z.object({ query: z.string() }),
     label: (a) => `Open maps: “${a.query}”`,
     mutates: true,
+    terminal: true,
   }),
   open_url: def({
     description: 'Open a URL in the browser.',
     params: z.object({ url: httpUrl }),
     label: (a) => `Open ${a.url}`,
     mutates: true,
+    terminal: true,
   }),
   // --- web ---
   web_search: def({
@@ -293,6 +328,7 @@ export const TOOL_DEFS = {
     description: 'Get the battery level and charging state.',
     params: z.object({}),
     label: () => 'Check battery',
+    terminal: true,
   }),
   read_clipboard: def({
     description: 'Read the current clipboard text.',
@@ -304,6 +340,7 @@ export const TOOL_DEFS = {
     params: z.object({ text: z.string() }),
     label: (a) => `Copy to clipboard (${a.text.length} chars)`,
     mutates: true,
+    terminal: true,
   }),
   set_brightness: def({
     // "100" arrived twice on a real phone before the percent mapping was
@@ -317,6 +354,7 @@ export const TOOL_DEFS = {
     params: z.object({ level: z.number().min(0).max(1) }),
     label: (a) => `Set brightness to ${Math.round(a.level * 100)}%`,
     mutates: true,
+    terminal: true,
   }),
   toggle_torch: def({
     // OBSERVED: "turn on the torch light" had nothing to call — the closest
@@ -331,6 +369,7 @@ export const TOOL_DEFS = {
     }),
     label: (a) => (a.on ? 'Turn on the torch' : 'Turn off the torch'),
     mutates: true,
+    terminal: true,
   }),
   get_location: def({
     description: 'Get the current location (coordinates and address).',
@@ -346,5 +385,6 @@ export const TOOL_DEFS = {
       media_type: z.enum(['photo', 'video', 'audio']).default('photo'),
     }),
     label: (a) => `Search phone media for “${a.query || 'recent files'}”`,
+    terminal: true,
   }),
 } as const;

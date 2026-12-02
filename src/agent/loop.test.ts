@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { AgentMessage, Engine, GenerateResult } from '@/src/engines/types';
 import { approxTokens, clampResult, runAgent, type AgentEvent } from './loop';
 import { agentPrefix } from './prompt';
+import * as Trace from './trace';
 import { defineTool } from './types';
 
 type Seen = {
@@ -727,5 +728,113 @@ describe('tool result bounding', () => {
     // budget an under-spend. Erring the other way would defeat the clamp.
     const text = 'a'.repeat(300);
     expect(approxTokens(text)).toBeGreaterThanOrEqual(100);
+  });
+});
+
+describe('runAgent — post-tool planning skip', () => {
+  // A terminal action: one success satisfies a single ask.
+  const alarm = (run: () => Promise<string> = async () => 'Alarm set for 7:00.') =>
+    defineTool({
+      name: 'set_alarm',
+      description: 'set an alarm',
+      params: z.object({ hour: z.number() }),
+      label: (a) => `Set alarm ${a.hour}`,
+      requiresConfirmation: true,
+      mutates: true,
+      terminal: true,
+      execute: run,
+    });
+  // A terminal READ: its result is the answer, unless the ask was an action.
+  const calendar = defineTool({
+    name: 'list_calendar_events',
+    description: 'read the calendar',
+    params: z.object({}),
+    label: () => 'Read calendar',
+    terminal: true,
+    execute: async () => 'Dentist at 4pm.',
+  });
+  // Not terminal: its result feeds the next call.
+  const contacts = defineTool({
+    name: 'search_contacts',
+    description: 'find a person',
+    params: z.object({ query: z.string() }),
+    label: (a) => `Search ${a.query}`,
+    execute: async () => 'Arun: +91 98450 12345',
+  });
+
+  const SET = '{"tool": "set_alarm", "arguments": {"hour": 7}}';
+  const RESPOND = '{"respond": true}';
+  const user = (content: string) => [{ role: 'user' as const, content }];
+
+  it('answers straight after a successful terminal call on a single ask', async () => {
+    // The whole point: plan → tool → answer. The second plan's only possible
+    // output here is {"respond": true}, a full generation spent to say so.
+    const { engine, seen } = fakeEngine([SET, 'Done — alarm set for 7.']);
+    const events: AgentEvent[] = [];
+    Trace.setEnabled(true);
+    Trace.clear();
+    try {
+      await runAgent(engine, [alarm()], user('set an alarm for 7am'), cb(events));
+      expect(Trace.list().some((e) => /skipped post-tool planning/.test(e.label))).toBe(true);
+    } finally {
+      Trace.setEnabled(false);
+    }
+    expect(planning(seen)).toHaveLength(1);
+    expect(finalTurn(seen)).toHaveLength(1);
+    expect(events).toContainEqual({ type: 'token', token: 'Done — alarm set for 7.' });
+    // The answer still sees the result it is reporting on.
+    const answerPrompt = finalTurn(seen)[0]!.messages;
+    expect(answerPrompt.some((m) => m.content.includes('Alarm set for 7:00.'))).toBe(true);
+  });
+
+  it('plans again after a DENIED terminal call', async () => {
+    // A refusal is not a satisfied request: the planner gets the chance to
+    // respond (ask what they want instead) rather than the turn ending as if
+    // the action had happened.
+    const { engine, seen } = fakeEngine([SET, RESPOND, 'OK, I did not set it.']);
+    await runAgent(engine, [alarm()], user('set an alarm for 7am'), cb([], false));
+    expect(planning(seen)).toHaveLength(2);
+  });
+
+  it('plans again after a terminal call that THREW', async () => {
+    // A failure may be fixed by a retry or a different tool; only the planner
+    // can decide that.
+    const failing = alarm(async () => {
+      throw new Error('clock app missing');
+    });
+    const { engine, seen } = fakeEngine([SET, RESPOND, 'Sorry, that failed.']);
+    await runAgent(engine, [failing], user('set an alarm for 7am'), cb([]));
+    expect(planning(seen)).toHaveLength(2);
+  });
+
+  it('plans again after a NON-terminal call', async () => {
+    // search_contacts finds the number; texting it would be the next decision.
+    const { engine, seen } = fakeEngine([
+      '{"tool": "search_contacts", "arguments": {"query": "Arun"}}',
+      RESPOND,
+      'Arun is +91 98450 12345.',
+    ]);
+    await runAgent(engine, [contacts], user("what's Arun's number"), cb([]));
+    expect(planning(seen)).toHaveLength(2);
+  });
+
+  it('plans again when the request carries more than one ask', async () => {
+    // The alarm is set; skipping here would drop the reminder silently and
+    // leave the unconstrained answer free to claim both.
+    const { engine, seen } = fakeEngine([SET, RESPOND, 'Alarm set.']);
+    await runAgent(engine, [alarm()], user('set an alarm for 7 and remind me at 8'), cb([]));
+    expect(planning(seen)).toHaveLength(2);
+  });
+
+  it('ends on a terminal READ only when the request names no action', async () => {
+    const READ = '{"tool": "list_calendar_events", "arguments": {}}';
+    const asked = fakeEngine([READ, 'Dentist at 4pm.']);
+    await runAgent(asked.engine, [calendar], user("what's on my calendar tomorrow"), cb([]));
+    expect(planning(asked.seen)).toHaveLength(1);
+
+    // One ask, no conjunction — but the read is only the first step of it.
+    const relay = fakeEngine([READ, RESPOND, 'Here is your schedule.']);
+    await runAgent(relay.engine, [calendar], user('email Priya my schedule for tomorrow'), cb([]));
+    expect(planning(relay.seen)).toHaveLength(2);
   });
 });
