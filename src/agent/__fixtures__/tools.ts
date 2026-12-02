@@ -36,6 +36,10 @@ import { z } from 'zod';
  *
  * `run` and `label` are stubs because no test needs them; if one does, it wants
  * the real `TOOLS` and an Expo environment, not this.
+ *
+ * `terminal` is carried for the same reason: the loop reads it to decide
+ * whether to skip the post-tool planning generation, so a fixture that dropped
+ * it would silently test a loop that always plans again.
  */
 export const realTools: AnyTool[] = Object.entries(TOOL_DEFS).map(([name, d]) => ({
   name,
@@ -43,6 +47,7 @@ export const realTools: AnyTool[] = Object.entries(TOOL_DEFS).map(([name, d]) =>
   jsonSchema: paramsToJsonSchema(d.params),
   requiresConfirmation: d.requiresConfirmation,
   mutates: d.mutates,
+  terminal: d.terminal,
   label: () => name,
   run: async () => '',
 }));
@@ -67,6 +72,7 @@ export const emptySchemaTools: AnyTool[] = Object.entries(TOOL_DEFS).map(([name,
   jsonSchema: paramsToJsonSchema(z.object({})),
   requiresConfirmation: d.requiresConfirmation,
   mutates: d.mutates,
+  terminal: d.terminal,
   label: () => name,
   run: async () => '',
 }));

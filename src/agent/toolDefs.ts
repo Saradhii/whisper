@@ -14,22 +14,82 @@ import { z } from 'zod';
  * the table in the planning note, and the TIME is two integers. Neither
  * requires the model to format anything or do arithmetic.
  */
+/**
+ * Day words a date argument may use instead of YYYY-MM-DD, resolved in code.
+ *
+ * WHY: latency, measured. Qwen's tokenizer gives every digit its own token, so
+ * `"2026-08-11"` costs ~10 DECODE tokens and a two-date calendar read spends
+ * ~20 of its ~42 planning tokens spelling digits — at phone decode speed that
+ * is the largest single term in a tool turn's time-to-first-token after the
+ * prefill itself. `"tomorrow"` is one token.
+ *
+ * AND IT IS THE SAFER DIRECTION FOR ACCURACY. The model was already told never
+ * to work a date out but to COPY it from the table in the reference block; the
+ * table maps exactly these words — today, tomorrow, the next five weekday
+ * names — to dates. Resolving the word here performs that same lookup with the
+ * same arithmetic (`dayAfter`, by date component, DST-safe), minus the chance
+ * of a copying slip. YYYY-MM-DD is still accepted for anything further out.
+ *
+ * A weekday name means the first such day from today onward, so the seven
+ * names cover exactly the table's seven days and today's own weekday is today.
+ */
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
+/**
+ * The clock day words are resolved against. `runAgent` pins it to the turn's
+ * own `now` — the same instant the reference block's date table is rendered
+ * from — so the word and the table can never disagree, and the eval harness's
+ * frozen scenario clock reaches the zod transform without threading a Date
+ * through every schema. Null outside a turn: the wall clock.
+ */
+let dayClock: Date | null = null;
+export function setDayClock(now: Date | null): void {
+  dayClock = now ? new Date(+now) : null;
+}
+
+/** `now`'s calendar day plus `n`, at local midnight, by date component. */
+function dayAfter(now: Date, n: number): Date {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + n);
+}
+
+/** Resolve a day word against `now`, or null when `s` is not one. */
+export function resolveDayWord(s: string, now: Date): Date | null {
+  const w = s.trim().toLowerCase();
+  if (w === 'today' || w === 'tonight') return dayAfter(now, 0);
+  if (w === 'tomorrow') return dayAfter(now, 1);
+  const i = WEEKDAYS.indexOf(w);
+  if (i < 0) return null;
+  return dayAfter(now, (i - now.getDay() + 7) % 7);
+}
+
+/** `d` as YYYY-MM-DD in local time. */
+export function isoDate(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 export const isoDay = (field: string) =>
   z
     .string()
-    // The prefix used to repeat what the argument's own key already says —
-    // `date: (the day of the event as YYYY-MM-DD)`, `start: (first day as
-    // YYYY-MM-DD)`. `YYYY-MM-DD` is the load-bearing half and is pinned by
-    // prompt.test.ts; the label is kept for the zod error message, which the
-    // model never sees but a developer does.
-    .describe('YYYY-MM-DD')
+    // `YYYY-MM-DD` is the load-bearing half and is pinned by prompt.test.ts;
+    // the day words ahead of it are the cheap form (see WEEKDAYS above). The
+    // field label is kept for the zod error message, which the model never
+    // sees but a developer does.
+    .describe('today/tomorrow/weekday/YYYY-MM-DD')
     .transform((s, ctx) => {
-      const m = /^\s*(\d{4})-(\d{2})-(\d{2})/.exec(s);
+      // A date ANYWHERE in the value wins, so a whole table entry copied
+      // verbatim — "Friday 2026-08-14", observed from the real model — is
+      // read as the date it carries rather than refused.
+      const m = /(\d{4})-(\d{2})-(\d{2})/.exec(s);
+      if (!m) {
+        const word = resolveDayWord(s, dayClock ?? new Date());
+        if (word) return word;
+      }
       const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(NaN);
       if (isNaN(+d)) {
         ctx.addIssue({
           code: 'custom',
-          message: `${field}: "${s}" is not a date in YYYY-MM-DD form`,
+          message: `${field}: "${s}" is not today, tomorrow, a weekday name, or a date in YYYY-MM-DD form`,
         });
         return z.NEVER;
       }
@@ -106,9 +166,35 @@ function def<S extends z.ZodRawShape>(d: {
   label: (args: z.infer<z.ZodObject<S>>) => string;
   requiresConfirmation?: boolean;
   mutates?: boolean;
+  /** One successful call satisfies a single-intent request — see AnyTool. */
+  terminal?: boolean;
 }) {
   return d;
 }
+
+// TERMINAL, tool by tool. The question each line answers is "can a single
+// request with no conjunction in it need ANOTHER tool after this one
+// succeeded?" — if yes, it is not terminal, because skipping the plan then
+// drops the rest of the request without a word.
+//
+//   create_calendar_event, schedule_reminder, set_alarm — the action IS the
+//     request; nothing reads their confirmation text.
+//   list_calendar_events, get_battery, search_phone_media — the result is the
+//     answer. "Email Priya my schedule" would feed a composer, which is why the
+//     loop also refuses to skip after a READ when the request names an action
+//     (`requestsAction` in singleIntent.ts).
+//   dial_number, compose_sms, compose_email, open_maps, open_url,
+//     write_clipboard, set_brightness, toggle_torch — last step of any chain;
+//     the user finishes the action in another app, or there is nothing to do.
+//   NOT search_contacts — its number/email is the input to dial/sms/email
+//     (multi-contact-then-*).
+//   NOT web_search — "links rather than the answer" must be fetched next
+//     (web-search-then-fetch, web-search-links-guarded).
+//   NOT web_fetch — a page read can lead to another fetch, or to open_url.
+//   NOT get_location — "what's the weather here" / "petrol pump near me" is one
+//     intent whose second step is a web_search or open_maps on the coordinates.
+//   NOT read_clipboard — "open the link I copied" is one intent whose second
+//     step is open_url on the clipboard text.
 
 export const TOOL_DEFS = {
   // --- calendar & reminders ---
@@ -126,15 +212,17 @@ export const TOOL_DEFS = {
     label: (a) => `Create “${a.title}” · ${at(atTime(a.date, a.hour, a.minute))}`,
     requiresConfirmation: true,
     mutates: true,
+    terminal: true,
   }),
   list_calendar_events: def({
     description:
-      'List calendar events over a range of days, inclusive. Copy both dates from the date list in the note.',
+      'List calendar events over a range of days, inclusive.',
     params: z.object({ start: isoDay('first day'), end: isoDay('last day') }),
     label: (a) =>
       day(a.start) === day(a.end)
         ? `Read calendar · ${day(a.start)}`
         : `Read calendar · ${day(a.start)} → ${day(a.end)}`,
+    terminal: true,
   }),
   schedule_reminder: def({
     description: 'Schedule a reminder notification on a given day at a given time.',
@@ -147,6 +235,7 @@ export const TOOL_DEFS = {
     label: (a) => `Remind “${a.message}” · ${at(atTime(a.date, a.hour, a.minute))}`,
     requiresConfirmation: true,
     mutates: true,
+    terminal: true,
   }),
   set_alarm: def({
     description: 'Set an alarm in the system clock app.',
@@ -158,6 +247,7 @@ export const TOOL_DEFS = {
     label: (a) => `Set alarm ${a.hour}:${String(a.minute).padStart(2, '0')}`,
     requiresConfirmation: true,
     mutates: true,
+    terminal: true,
   }),
   // --- contacts & communication ---
   search_contacts: def({
@@ -177,12 +267,14 @@ export const TOOL_DEFS = {
     params: z.object({ phone: z.string() }),
     label: (a) => `Open dialer for ${a.phone}`,
     mutates: true,
+    terminal: true,
   }),
   compose_sms: def({
     description: 'Open the SMS composer prefilled with recipient and message (the user sends it).',
     params: z.object({ phone: z.string(), message: z.string() }),
     label: (a) => `Compose SMS to ${a.phone}`,
     mutates: true,
+    terminal: true,
   }),
   compose_email: def({
     description: 'Open the email composer prefilled (the user sends it).',
@@ -193,18 +285,21 @@ export const TOOL_DEFS = {
     }),
     label: (a) => `Compose email to ${a.to}`,
     mutates: true,
+    terminal: true,
   }),
   open_maps: def({
     description: 'Open the maps app searching for a place or address.',
     params: z.object({ query: z.string() }),
     label: (a) => `Open maps: “${a.query}”`,
     mutates: true,
+    terminal: true,
   }),
   open_url: def({
     description: 'Open a URL in the browser.',
     params: z.object({ url: httpUrl }),
     label: (a) => `Open ${a.url}`,
     mutates: true,
+    terminal: true,
   }),
   // --- web ---
   web_search: def({
@@ -238,6 +333,7 @@ export const TOOL_DEFS = {
     description: 'Get the battery level and charging state.',
     params: z.object({}),
     label: () => 'Check battery',
+    terminal: true,
   }),
   read_clipboard: def({
     description: 'Read the current clipboard text.',
@@ -249,6 +345,7 @@ export const TOOL_DEFS = {
     params: z.object({ text: z.string() }),
     label: (a) => `Copy to clipboard (${a.text.length} chars)`,
     mutates: true,
+    terminal: true,
   }),
   set_brightness: def({
     // "100" arrived twice on a real phone before the percent mapping was
@@ -262,6 +359,7 @@ export const TOOL_DEFS = {
     params: z.object({ level: z.number().min(0).max(1) }),
     label: (a) => `Set brightness to ${Math.round(a.level * 100)}%`,
     mutates: true,
+    terminal: true,
   }),
   toggle_torch: def({
     // OBSERVED: "turn on the torch light" had nothing to call — the closest
@@ -276,6 +374,7 @@ export const TOOL_DEFS = {
     }),
     label: (a) => (a.on ? 'Turn on the torch' : 'Turn off the torch'),
     mutates: true,
+    terminal: true,
   }),
   get_location: def({
     description: 'Get the current location (coordinates and address).',
@@ -291,5 +390,6 @@ export const TOOL_DEFS = {
       media_type: z.enum(['photo', 'video', 'audio']).default('photo'),
     }),
     label: (a) => `Search phone media for “${a.query || 'recent files'}”`,
+    terminal: true,
   }),
 } as const;

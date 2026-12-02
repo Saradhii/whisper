@@ -42,6 +42,16 @@ export type AnyTool = {
    * results sitting unused in context while the model described its own search.
    */
   mutates?: boolean;
+  /**
+   * True when ONE successful call fully satisfies a single-intent request and
+   * the result never feeds another tool. It lets the loop skip the post-tool
+   * planning generation, whose only output on such a turn is
+   * {"respond": true} (see `skipsPostToolPlanning` in loop.ts and
+   * singleIntent.ts). Leave it off whenever a result is plausibly the INPUT to
+   * a next call — search_contacts feeds compose_sms, web_search feeds web_fetch
+   * — because a wrong `true` drops the second half of a request silently.
+   */
+  terminal?: boolean;
   /** Validate args and execute. Rejects on bad arguments as well as on a real
    *  execution failure — both mean the call produced nothing, and the loop
    *  needs to tell those apart from a call that returned a result. */
@@ -66,6 +76,7 @@ export function defineTool<S extends z.ZodRawShape>(def: {
   label: (args: z.infer<z.ZodObject<S>>) => string;
   requiresConfirmation?: boolean;
   mutates?: boolean;
+  terminal?: boolean;
   execute: (args: z.infer<z.ZodObject<S>>) => Promise<string>;
 }): AnyTool {
   return {
@@ -74,6 +85,7 @@ export function defineTool<S extends z.ZodRawShape>(def: {
     jsonSchema: paramsToJsonSchema(def.params),
     requiresConfirmation: def.requiresConfirmation,
     mutates: def.mutates,
+    terminal: def.terminal,
     label: (args) => {
       const parsed = def.params.safeParse(args ?? {});
       return parsed.success ? def.label(parsed.data) : def.name;

@@ -41,8 +41,8 @@ describe('buildFakeTools', () => {
     const { call } = setup();
     await expect(call('set_alarm', { hour: 'seven' })).rejects.toBeInstanceOf(InvalidArguments);
     await expect(call('set_alarm', { hour: 25, minute: 0 })).rejects.toThrow(/Invalid arguments/);
-    await expect(call('list_calendar_events', { start: 'Friday', end: 'Friday' })).rejects.toThrow(
-      /not a date/,
+    await expect(call('list_calendar_events', { start: 'next week', end: 'next week' })).rejects.toThrow(
+      /YYYY-MM-DD/,
     );
   });
 
