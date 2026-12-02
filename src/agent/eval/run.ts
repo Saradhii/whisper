@@ -237,12 +237,26 @@ function selectTools(all: AnyTool[], scenario: Scenario): AnyTool[] {
  * scenario asserting that the agent tried to set the alarm the user then refused
  * has to be able to see it.
  */
-/** Day-word string values in `args` replaced by their YYYY-MM-DD date. */
+/**
+ * A value that is nothing but a day — a day word, a YYYY-MM-DD date, or a
+ * table entry copied whole ("Friday 2026-08-14") — as YYYY-MM-DD, exactly as
+ * isoDay reads it. Anything else (a message body that mentions a date) is
+ * left alone and compared as written.
+ */
+const DAY_ARG = /^(?:(today|tonight|tomorrow|sunday|monday|tuesday|wednesday|thursday|friday|saturday) ?)?(\d{4}-\d{2}-\d{2})?$/i;
+function dayArgument(v: string, now: Date): string | null {
+  const m = DAY_ARG.exec(v.trim());
+  if (!m || (!m[1] && !m[2])) return null;
+  if (m[2]) return m[2];
+  const d = resolveDayWord(m[1]!, now);
+  return d ? isoDate(d) : null;
+}
+
+/** Day-valued strings in `args` replaced by their YYYY-MM-DD date. */
 export function resolveDayArgs(args: Record<string, unknown>, now: Date): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(args)) {
-    const day = typeof v === 'string' ? resolveDayWord(v, now) : null;
-    out[k] = day ? isoDate(day) : v;
+    out[k] = typeof v === 'string' ? (dayArgument(v, now) ?? v) : v;
   }
   return out;
 }
