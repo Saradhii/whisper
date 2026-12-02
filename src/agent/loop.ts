@@ -25,6 +25,7 @@ import { buildToolGrammar, parseDecision } from './grammar';
 import { skipsPlanning } from './fastPath';
 import { agentPrefix, answerNote, planInstruction, turnReference } from './prompt';
 import * as Trace from './trace';
+import { setDayClock } from './toolDefs';
 import { InvalidArguments, type AnyTool } from './types';
 
 /** Planning turns per message. A chain that needs more than "look something up,
@@ -235,6 +236,11 @@ export async function runAgent(
   // The user's own words, repeated in the turn reference so the decision is
   // made next to the request rather than next to the reference block.
   const lastRequest = [...history].reverse().find((m) => m.role === 'user')?.content ?? '';
+  // Day words in date arguments ("tomorrow", "friday") resolve against the
+  // same instant the reference block's date table is rendered from — see
+  // setDayClock in toolDefs.ts. Overwritten by the next turn, so it is never
+  // stale when a tool runs.
+  setDayClock(now);
   const byName = new Map(tools.map((t) => [t.name, t]));
   const names = tools.map((t) => t.name);
   const grammar = buildToolGrammar(names);

@@ -19,6 +19,7 @@
 // full corpus in Node with no device and no weights.
 import { runAgent, type AgentEvent } from '@/src/agent/loop';
 import { parseDecision } from '@/src/agent/grammar';
+import { isoDate, resolveDayWord } from '@/src/agent/toolDefs';
 import type { AnyTool } from '@/src/agent/types';
 import type { ChatMessage } from '@/src/engines/types';
 
@@ -115,7 +116,10 @@ export async function runScenario(
       .join('');
     history.push({ role: 'assistant', content: answer });
 
-    const calls = callsFrom(events);
+    // A date argument may be a day word ("tomorrow"); the tool resolves it
+    // against the turn's clock, so the score must too. Expectations stay in
+    // YYYY-MM-DD — one spelling of the right answer, whichever the model chose.
+    const calls = callsFrom(events).map((c) => ({ ...c, args: resolveDayArgs(c.args, now) }));
     turns.push({
       user: turn.user,
       events,
@@ -233,6 +237,16 @@ function selectTools(all: AnyTool[], scenario: Scenario): AnyTool[] {
  * scenario asserting that the agent tried to set the alarm the user then refused
  * has to be able to see it.
  */
+/** Day-word string values in `args` replaced by their YYYY-MM-DD date. */
+export function resolveDayArgs(args: Record<string, unknown>, now: Date): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(args)) {
+    const day = typeof v === 'string' ? resolveDayWord(v, now) : null;
+    out[k] = day ? isoDate(day) : v;
+  }
+  return out;
+}
+
 export function callsFrom(events: AgentEvent[]): ActualCall[] {
   const calls: ActualCall[] = [];
   let pending: { name: string; args: Record<string, unknown> } | null = null;

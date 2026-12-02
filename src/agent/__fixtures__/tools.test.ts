@@ -45,7 +45,7 @@ describe('realTools is the registry, not a subset of it', () => {
 });
 
 describe('emptySchemaTools', () => {
-  it('is 1059 characters lighter, and that gap is the argument descriptions', () => {
+  it('is 1151 characters lighter, and that gap is the argument descriptions', () => {
     // The number quoted in tools.ts, pinned so the comment cannot go stale
     // silently. It is the DURABLE figure: it measures the catalog's argument
     // descriptions and nothing else, so it survives prompt edits that move the
@@ -53,9 +53,11 @@ describe('emptySchemaTools', () => {
     // date table out of systemPrompt. (Raised from 954 in the same pass that
     // added the torch tool: its `on` argument description and the enum values
     // now disclosed for search_phone_media.media_type are exactly the
-    // argument-level teaching this gap exists to count.)
+    // argument-level teaching this gap exists to count. Raised from 1059 when
+    // the four date arguments learned day words — `today/tomorrow/weekday/` in
+    // each description, 4 x 23 characters.)
     const gap = systemPrompt(realTools).length - systemPrompt(emptySchemaTools).length;
-    expect(gap).toBe(1059);
+    expect(gap).toBe(1151);
     expect(gap).toBe(toolCatalog(realTools).length - toolCatalog(emptySchemaTools).length);
   });
 

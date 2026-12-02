@@ -72,7 +72,7 @@ export const WORKED_EXAMPLES: WorkedExample[] = [
       {
         call:
           '{"tool": "list_calendar_events", "arguments": ' +
-          '{"start": "2026-03-02", "end": "2026-03-08"}}',
+          '{"start": "today", "end": "sunday"}}',
         result: '- Intoglo tech meeting — 2026-03-04, 16:00',
       },
     ],
@@ -86,7 +86,7 @@ export const WORKED_EXAMPLES: WorkedExample[] = [
       {
         call:
           '{"tool": "list_calendar_events", "arguments": ' +
-          '{"start": "2026-03-03", "end": "2026-03-03"}}',
+          '{"start": "tomorrow", "end": "tomorrow"}}',
         result: 'No events in that range.',
       },
     ],
@@ -132,7 +132,7 @@ export const WORKED_EXAMPLES: WorkedExample[] = [
       {
         call:
           '{"tool": "schedule_reminder", "arguments": ' +
-          '{"message": "Take medicine", "date": "2026-03-02", "hour": 15, "minute": 5}}',
+          '{"message": "Take medicine", "date": "today", "hour": 15, "minute": 5}}',
         result: 'The user denied this action. Do not retry it; ask what they want instead.',
       },
     ],

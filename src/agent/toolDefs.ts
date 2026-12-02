@@ -14,22 +14,77 @@ import { z } from 'zod';
  * the table in the planning note, and the TIME is two integers. Neither
  * requires the model to format anything or do arithmetic.
  */
+/**
+ * Day words a date argument may use instead of YYYY-MM-DD, resolved in code.
+ *
+ * WHY: latency, measured. Qwen's tokenizer gives every digit its own token, so
+ * `"2026-08-11"` costs ~10 DECODE tokens and a two-date calendar read spends
+ * ~20 of its ~42 planning tokens spelling digits — at phone decode speed that
+ * is the largest single term in a tool turn's time-to-first-token after the
+ * prefill itself. `"tomorrow"` is one token.
+ *
+ * AND IT IS THE SAFER DIRECTION FOR ACCURACY. The model was already told never
+ * to work a date out but to COPY it from the table in the reference block; the
+ * table maps exactly these words — today, tomorrow, the next five weekday
+ * names — to dates. Resolving the word here performs that same lookup with the
+ * same arithmetic (`dayAfter`, by date component, DST-safe), minus the chance
+ * of a copying slip. YYYY-MM-DD is still accepted for anything further out.
+ *
+ * A weekday name means the first such day from today onward, so the seven
+ * names cover exactly the table's seven days and today's own weekday is today.
+ */
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
+/**
+ * The clock day words are resolved against. `runAgent` pins it to the turn's
+ * own `now` — the same instant the reference block's date table is rendered
+ * from — so the word and the table can never disagree, and the eval harness's
+ * frozen scenario clock reaches the zod transform without threading a Date
+ * through every schema. Null outside a turn: the wall clock.
+ */
+let dayClock: Date | null = null;
+export function setDayClock(now: Date | null): void {
+  dayClock = now ? new Date(+now) : null;
+}
+
+/** `now`'s calendar day plus `n`, at local midnight, by date component. */
+function dayAfter(now: Date, n: number): Date {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + n);
+}
+
+/** Resolve a day word against `now`, or null when `s` is not one. */
+export function resolveDayWord(s: string, now: Date): Date | null {
+  const w = s.trim().toLowerCase();
+  if (w === 'today' || w === 'tonight') return dayAfter(now, 0);
+  if (w === 'tomorrow') return dayAfter(now, 1);
+  const i = WEEKDAYS.indexOf(w);
+  if (i < 0) return null;
+  return dayAfter(now, (i - now.getDay() + 7) % 7);
+}
+
+/** `d` as YYYY-MM-DD in local time. */
+export function isoDate(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 export const isoDay = (field: string) =>
   z
     .string()
-    // The prefix used to repeat what the argument's own key already says —
-    // `date: (the day of the event as YYYY-MM-DD)`, `start: (first day as
-    // YYYY-MM-DD)`. `YYYY-MM-DD` is the load-bearing half and is pinned by
-    // prompt.test.ts; the label is kept for the zod error message, which the
-    // model never sees but a developer does.
-    .describe('YYYY-MM-DD')
+    // `YYYY-MM-DD` is the load-bearing half and is pinned by prompt.test.ts;
+    // the day words ahead of it are the cheap form (see WEEKDAYS above). The
+    // field label is kept for the zod error message, which the model never
+    // sees but a developer does.
+    .describe('today/tomorrow/weekday/YYYY-MM-DD')
     .transform((s, ctx) => {
+      const word = resolveDayWord(s, dayClock ?? new Date());
+      if (word) return word;
       const m = /^\s*(\d{4})-(\d{2})-(\d{2})/.exec(s);
       const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(NaN);
       if (isNaN(+d)) {
         ctx.addIssue({
           code: 'custom',
-          message: `${field}: "${s}" is not a date in YYYY-MM-DD form`,
+          message: `${field}: "${s}" is not today, tomorrow, a weekday name, or a date in YYYY-MM-DD form`,
         });
         return z.NEVER;
       }
@@ -129,7 +184,7 @@ export const TOOL_DEFS = {
   }),
   list_calendar_events: def({
     description:
-      'List calendar events over a range of days, inclusive. Copy both dates from the date list in the note.',
+      'List calendar events over a range of days, inclusive.',
     params: z.object({ start: isoDay('first day'), end: isoDay('last day') }),
     label: (a) =>
       day(a.start) === day(a.end)
