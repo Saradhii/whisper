@@ -197,12 +197,15 @@ describe('the date table', () => {
 
   it('lists every date a request might name, so weekdays are a lookup', () => {
     // "Friday at 1pm" landed on Monday when the model had to work the date out
-    // for itself. Sunday 2026-08-02 → Friday is 2026-08-07.
+    // for itself. The table now names the days and code resolves the day word
+    // the model copies (see resolveDayWord in toolDefs.ts); today keeps its
+    // full date as the anchor. Sunday 2026-08-02 → the week runs to Saturday.
     const text = turnReference(new Date(2026, 7, 2, 13, 9)).content;
-    expect(text).toContain('today 2026-08-02');
-    expect(text).toContain('tomorrow 2026-08-03');
-    expect(text).toContain('Friday 2026-08-07');
-    expect(text).toContain('This week means 2026-08-02 to 2026-08-08');
+    expect(text).toContain(
+      'today Sunday 2026-08-02, tomorrow Monday, ' +
+        'then Tuesday, Wednesday, Thursday, Friday, Saturday.',
+    );
+    expect(text).toContain('This week means today to Saturday.');
   });
 
   it('keeps all seven days, never just tomorrow', () => {
@@ -210,8 +213,11 @@ describe('the date table', () => {
     // it was the single most salient date, so "this week" collapsed to
     // today→tomorrow. Seven entries, or the failure comes back.
     const text = turnReference(new Date(2026, 7, 2, 13, 9)).content;
-    const dates = text.match(/2026-08-0[2-8]/g) ?? [];
-    expect(new Set(dates).size).toBe(7);
+    const m = text.match(/today (\w+) \d{4}-\d{2}-\d{2}, tomorrow (\w+), then ([^.]+)\./);
+    expect(m).not.toBeNull();
+    const names = [m![1], m![2], ...m![3]!.split(', ')];
+    expect(names).toHaveLength(7);
+    expect(new Set(names).size).toBe(7);
   });
 
   it('points the model at the table rather than at arithmetic', () => {
@@ -223,9 +229,13 @@ describe('the date table', () => {
   it('rolls to local dates, not UTC ones', () => {
     // The tools build a Date from these in the phone's zone; a UTC instant
     // would shift every reminder by the offset (5.5h where this was written).
-    const text = turnReference(new Date(2026, 7, 2, 13, 9)).content;
-    expect(text).toContain('today 2026-08-02');
-    expect(text).toContain('tomorrow 2026-08-03');
+    // 23:30 local is already the next day in UTC for any zone west of
+    // Greenwich, and 00:30 local is still the previous day east of it, so
+    // both ends are checked: today's date and weekday names must be local.
+    const late = turnReference(new Date(2026, 7, 2, 23, 30)).content;
+    expect(late).toContain('today Sunday 2026-08-02, tomorrow Monday,');
+    const early = turnReference(new Date(2026, 7, 3, 0, 30)).content;
+    expect(early).toContain('today Monday 2026-08-03, tomorrow Tuesday,');
   });
 });
 
@@ -279,8 +289,11 @@ describe('turnReference', () => {
     // a turn AND once a day, and would give the model two copies to disagree
     // about. A real-model A/B put it in the prefix instead and the planner
     // stopped resolving named weekdays; see the comment in turnReference.
-    expect(turnReference(new Date(2026, 7, 2, 13, 9)).content).toContain('Friday 2026-08-07');
-    expect(systemPrompt(realTools)).not.toContain('Friday 2026-08-07');
+    expect(turnReference(new Date(2026, 7, 2, 13, 9)).content).toContain(
+      'today Sunday 2026-08-02, tomorrow Monday',
+    );
+    expect(systemPrompt(realTools)).not.toContain('This week means');
+    expect(systemPrompt(realTools)).not.toContain('2026-08-02');
   });
 });
 
@@ -329,9 +342,8 @@ describe('legacyPlanNote', () => {
     expect(legacyPlanNote(new Date(2026, 7, 2, 13, 9), ['echo'], 'Set an alarm for 7').content)
       .toBe(
         '[Reference, not a request — it is 01:09 pm on Sunday, 2026-08-02. ' +
-          'Dates: today 2026-08-02, tomorrow 2026-08-03, Tuesday 2026-08-04, ' +
-          'Wednesday 2026-08-05, Thursday 2026-08-06, Friday 2026-08-07, ' +
-          'Saturday 2026-08-08. This week means 2026-08-02 to 2026-08-08. ' +
+          'Dates: today Sunday 2026-08-02, tomorrow Monday, then Tuesday, ' +
+          'Wednesday, Thursday, Friday, Saturday. This week means today to Saturday. ' +
           'Use ONLY if I say "in N minutes/hours": in 30 minutes it is 13:39, ' +
           'in an hour 14:09, in three hours 16:09. If I name a time instead ' +
           '("at 10pm", "at 7:30"), use exactly that, with minute 0 unless I said a minute.]\n' +

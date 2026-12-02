@@ -65,9 +65,9 @@ describe('the shipped baseline this module transforms FROM', () => {
   it('keeps the date table in the reference block, not the system prefix', () => {
     // If this flips, every transform below is pointed at the wrong baseline.
     expect(refOf(planPrompt())).toContain('Dates (copy from this list, never work one out): ');
-    expect(refOf(planPrompt())).toContain('today 2026-08-12');
+    expect(refOf(planPrompt())).toContain('today Wednesday 2026-08-12');
     expect(systemOf(planPrompt())).not.toContain('Dates (copy from this list');
-    expect(systemOf(planPrompt())).not.toContain('today 2026-08-12');
+    expect(systemOf(planPrompt())).not.toContain('today Wednesday 2026-08-12');
   });
 
   it('has a date-independent system prefix', () => {
@@ -119,7 +119,7 @@ describe('toA1Layout — moves the table INTO the system prefix', () => {
   it('takes the table out of the reference block', () => {
     const ref = refOf(toA1Layout(planPrompt()));
     expect(ref).not.toContain('Dates (copy from this list');
-    expect(ref).not.toContain('today 2026-08-12');
+    expect(ref).not.toContain('today Wednesday 2026-08-12');
     // The clock, the weekday, the relative times and the request all survive.
     expect(ref).toContain('09:15');
     expect(ref).toContain('Wednesday');
@@ -143,9 +143,9 @@ describe('toA1Layout — moves the table INTO the system prefix', () => {
         "Today's date is 2026-08-12.\n" +
         '\n' +
         'Dates (copy from this list, never work one out):\n' +
-        'today 2026-08-12',
+        'today Wednesday 2026-08-12',
     );
-    expect(system).toContain('This week means 2026-08-12 to 2026-08-18.\n\nYou do real things');
+    expect(system).toContain('This week means today to Tuesday.\n\nYou do real things');
     // The pointer moved with the table — under A1 the rule said "near the top
     // of this message"; moving only one of the two would be a configuration
     // nobody ever ran.
@@ -227,7 +227,7 @@ describe('toLegacyLayout — rebuilds the pre-A1 single note', () => {
   it('handles a request that names no time', () => {
     const out = toLegacyLayout(planPrompt(undefined, undefined, NO_TIME));
     const note = out[out.length - 1]!.content;
-    expect(note).toContain('Dates: today 2026-08-12');
+    expect(note).toContain('Dates: today Wednesday 2026-08-12');
     expect(note).not.toContain('  ');
     expect(bracketOf(note).endsWith(']')).toBe(true);
     expect(note).toContain(NO_TIME);
@@ -244,7 +244,7 @@ describe('ablate — proves the gate can fail', () => {
   it('"dates" removes the table and keeps the clock and relative times', () => {
     const cut = ablate(refOf(planPrompt()), 'dates')!;
     expect(cut).not.toContain('Dates (copy from this list');
-    expect(cut).not.toContain('tomorrow 2026-08-13');
+    expect(cut).not.toContain('tomorrow Thursday');
     expect(cut).not.toContain('This week means');
     expect(cut).toContain('09:15');
     // Today's date survives in the clock sentence: the experiment removes the

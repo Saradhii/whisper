@@ -576,17 +576,21 @@ function relativeTimes(now: Date): string {
  * table is the fix, and it is a table because copying from one is the single
  * thing a small model does reliably. It is moved here from the per-turn note,
  * not trimmed: every line of it is still rendered.
+ *
+ * Since date arguments take day words (isoDay in toolDefs.ts), the table names
+ * the seven days instead of spelling seven ISO dates: the planner copies the
+ * WORD and code resolves it with the same addDays arithmetic that used to
+ * render the date here. Same lookup, ~70 fewer prefill tokens on every planned
+ * turn — every digit is its own token. Today keeps its full date, as the
+ * anchor for anything further out and for answers that state the date.
  */
 function dateAnchors(now: Date): string {
-  const days = [0, 1, 2, 3, 4, 5, 6].map((i) => {
-    const d = addDays(now, i);
-    const name = d.toLocaleDateString(undefined, { weekday: 'long' });
-    const tag = i === 0 ? 'today' : i === 1 ? 'tomorrow' : name;
-    return `${tag} ${localDate(d)}`;
-  });
+  const name = (d: Date) => d.toLocaleDateString(undefined, { weekday: 'long' });
+  const rest = [2, 3, 4, 5, 6].map((i) => name(addDays(now, i)));
   return (
-    `${days.join(', ')}. ` +
-    `This week means ${localDate(now)} to ${localDate(addDays(now, 6))}.`
+    `today ${name(now)} ${localDate(now)}, tomorrow ${name(addDays(now, 1))}, ` +
+    `then ${rest.join(', ')}. ` +
+    `This week means today to ${rest[rest.length - 1]}.`
   );
 }
 

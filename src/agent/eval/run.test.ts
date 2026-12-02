@@ -90,7 +90,7 @@ describe('runScenario — a scenario that should pass, passes', () => {
     await runScenario(s, engine);
     const prompt = seen[0]!.map((m) => m.content).join('\n');
     expect(prompt).toContain('2026-08-12');
-    expect(prompt).toContain('today 2026-08-12, tomorrow 2026-08-13');
+    expect(prompt).toContain('today Wednesday 2026-08-12, tomorrow Thursday');
   });
 
   it('gives each run its own world', async () => {
