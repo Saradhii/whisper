@@ -127,10 +127,9 @@ describe('turnReference, conditional', () => {
     // the fenced block — fails here instead of silently costing a re-prefill.
     expect(turnReference(at, 'wake me in an hour').content).toBe(
       '[Reference, not a request — it is 01:09 pm on Sunday, 2026-08-02. ' +
-        'Dates (copy from this list, never work one out): today 2026-08-02, ' +
-        'tomorrow 2026-08-03, Tuesday 2026-08-04, Wednesday 2026-08-05, ' +
-        'Thursday 2026-08-06, Friday 2026-08-07, Saturday 2026-08-08. ' +
-        'This week means 2026-08-02 to 2026-08-08. ' +
+        'Dates (copy from this list, never work one out): today Sunday 2026-08-02, ' +
+        'tomorrow Monday, then Tuesday, Wednesday, Thursday, Friday, Saturday. ' +
+        'This week means today to Saturday. ' +
         'Use ONLY if I say "in N minutes/hours": in 30 minutes it is 13:39, ' +
         'in an hour 14:09, in three hours 16:09. If I name a time instead ' +
         '("at 10pm", "at 7:30"), use exactly that, with minute 0 unless I said a minute.]\n' +
@@ -146,10 +145,9 @@ describe('turnReference, conditional', () => {
     const note = turnReference(at, 'What is the capital of France?').content;
     expect(note).toBe(
       '[Reference, not a request — it is 01:09 pm on Sunday, 2026-08-02. ' +
-        'Dates (copy from this list, never work one out): today 2026-08-02, ' +
-        'tomorrow 2026-08-03, Tuesday 2026-08-04, Wednesday 2026-08-05, ' +
-        'Thursday 2026-08-06, Friday 2026-08-07, Saturday 2026-08-08. ' +
-        'This week means 2026-08-02 to 2026-08-08.' +
+        'Dates (copy from this list, never work one out): today Sunday 2026-08-02, ' +
+        'tomorrow Monday, then Tuesday, Wednesday, Thursday, Friday, Saturday. ' +
+        'This week means today to Saturday.' +
         ']\n' +
         'What I actually asked you: "What is the capital of France?"',
     );

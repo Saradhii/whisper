@@ -119,7 +119,7 @@ describe('runAgent (grammar-constrained)', () => {
     // accuracy: with the table this far from the decision point, a real model
     // stopped resolving "What have I got on Monday?" to a single day.
     expect(system.content).not.toContain('2026-08-02');
-    expect(system.content).not.toContain('tomorrow 2026-08-03');
+    expect(system.content).not.toContain('This week means today to');
     expect(system.content).not.toMatch(/Reference, not a request/);
 
     // The reference block sits AFTER the history — the history is the largest
@@ -131,7 +131,7 @@ describe('runAgent (grammar-constrained)', () => {
     expect(reference.content).toContain('"what is the score"');
     // The date table lives here, next to the decision, and nowhere else.
     expect(reference.content).toContain('2026-08-02');
-    expect(reference.content).toContain('tomorrow 2026-08-03');
+    expect(reference.content).toContain('today Sunday 2026-08-02, tomorrow Monday');
 
     // The tail is the only thing rewritten between planning steps.
     const tail = prompt[prompt.length - 1]!;

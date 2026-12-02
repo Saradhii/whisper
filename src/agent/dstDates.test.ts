@@ -44,6 +44,31 @@ function dateTableLine(now: Date): string {
   return line!;
 }
 
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/** `d`'s local date as YYYY-MM-DD, computed independently of the prompt. */
+function isoLocal(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/**
+ * The table's seven weekday names and today's ISO date. The table now names
+ * the days and leaves the dates to code (date arguments accept day words), so
+ * it reads "today Sunday 2026-11-01, tomorrow Monday, then Tuesday, ...".
+ */
+function parseTable(line: string): { todayIso: string; names: string[] } {
+  // Anchored at "today ", not at the start of the line. `legacyPlanNote`
+  // prefixes the table with a clock ("it is 12:30 am on Sunday, 2026-11-01.
+  // Dates: today ..."), so reading from the start of the line would pick up
+  // the clock's weekday and date instead of the table's.
+  const table = line.slice(line.indexOf('today '));
+  const m = table.match(/^today (\w+) (\d{4}-\d{2}-\d{2}), tomorrow (\w+), then ([^.]+)\./);
+  expect(m, `unrecognised date table: ${table}`).not.toBeNull();
+  const [, today, todayIso, tomorrow, rest] = m! as unknown as string[];
+  return { todayIso: todayIso!, names: [today!, tomorrow!, ...rest!.split(', ')] };
+}
+
 describe('the date table across a DST transition', () => {
   // 2026 US transitions: fall back Sunday 1 November, spring forward Sunday
   // 8 March. Rendered from 00:30 local — the only window where adding 24 hours
@@ -54,31 +79,26 @@ describe('the date table across a DST transition', () => {
     ['an ordinary day', new Date(2026, 7, 2, 0, 30)],
     ['an ordinary day, midday', new Date(2026, 7, 2, 12, 0)],
   ])('gives seven distinct consecutive days (%s)', (_label, now) => {
-    // Anchored at "today ", not at the start of the line. `legacyPlanNote`
-    // prefixes the table with a clock ("it is 12:30 am on Sunday, 2026-11-01.
-    // Dates: today ..."), so taking the first seven dates on the line would
-    // slide the window by one and report a duplicate that is not there.
-    const line = dateTableLine(now);
-    const table = line.slice(line.indexOf('today '));
-    const dates = [...table.matchAll(/\d{4}-\d{2}-\d{2}/g)].map((m) => m[0]).slice(0, 7);
-    expect(dates).toHaveLength(7);
+    const { todayIso, names } = parseTable(dateTableLine(now));
+    expect(todayIso).toBe(isoLocal(now));
+    expect(names).toHaveLength(7);
     // The defect: `+now + i * 86_400_000` walked backwards over a fall-back, so
     // "tomorrow" rendered as today. A duplicate is the symptom that matters —
-    // the model is told to COPY from this table, so a repeated date silently
-    // schedules "tomorrow" for today.
-    expect(new Set(dates).size, `duplicate dates: ${dates.join(', ')}`).toBe(7);
-    for (let i = 1; i < dates.length; i++) {
-      const step = (+new Date(`${dates[i]}T12:00:00Z`) - +new Date(`${dates[i - 1]}T12:00:00Z`))
-        / 86_400_000;
-      expect(step, `${dates[i - 1]} -> ${dates[i]} is not one calendar day`).toBe(1);
-    }
+    // the model is told to COPY from this table (and code resolves the day
+    // word it copies), so a repeated day silently schedules "tomorrow" for
+    // today.
+    expect(new Set(names).size, `duplicate days: ${names.join(', ')}`).toBe(7);
+    // Consecutive weekdays, starting from the weekday of `now` itself.
+    const expected = Array.from({ length: 7 }, (_, i) => WEEKDAYS[(now.getDay() + i) % 7]);
+    expect(names).toEqual(expected);
   });
 
   it('still spans a full seven-day week across a fall-back', () => {
     // The same arithmetic shortened "this week" to six days, so a "what's on
-    // this week" range would have silently dropped a day.
+    // this week" range would have silently dropped a day. Sunday 1 November
+    // plus six days is Saturday.
     expect(dateTableLine(new Date(2026, 10, 1, 0, 30))).toContain(
-      'This week means 2026-11-01 to 2026-11-07',
+      'This week means today to Saturday.',
     );
   });
 });
