@@ -1,0 +1,155 @@
+diff --git a/node_modules/expo-file-system/android/src/main/java/expo/modules/filesystem/legacy/FileSystemLegacyModule.kt b/node_modules/expo-file-system/android/src/main/java/expo/modules/filesystem/legacy/FileSystemLegacyModule.kt
+index 73a8bd5..7137523 100644
+--- a/node_modules/expo-file-system/android/src/main/java/expo/modules/filesystem/legacy/FileSystemLegacyModule.kt
++++ b/node_modules/expo-file-system/android/src/main/java/expo/modules/filesystem/legacy/FileSystemLegacyModule.kt
+@@ -24,6 +24,8 @@ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.cancel
+ import kotlinx.coroutines.launch
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
+ import kotlinx.coroutines.withContext
+ import okhttp3.Call
+ import okhttp3.Callback
+@@ -55,6 +57,8 @@ import java.io.OutputStreamWriter
+ import java.math.BigInteger
+ import java.net.URLConnection
+ import java.util.*
++import java.io.RandomAccessFile
++import java.util.concurrent.ConcurrentHashMap
+ import java.util.concurrent.TimeUnit
+ import java.util.regex.Pattern
+ import kotlin.math.pow
+@@ -87,6 +91,13 @@ open class FileSystemLegacyModule : Module() {
+   private var client: OkHttpClient? = null
+   private var dirPermissionsRequest: Promise? = null
+   private val taskHandlers: MutableMap<String, TaskHandler> = HashMap()
++  // [whisper patch] A pause/cancel that arrives before downloadResumableStartAsync
++  // registered its task used to be a silent no-op, leaving an orphaned download
++  // writing to the file in the background. Remember it, and never start.
++  private val stoppedBeforeStart: MutableSet<String> = ConcurrentHashMap.newKeySet()
++  // [whisper patch] One writer per destination file: a resumed task waits for
++  // the paused task's writer to finish before it touches the file.
++  private val fileLocks = ConcurrentHashMap<String, Mutex>()
+   private val moduleCoroutineScope = CoroutineScope(Dispatchers.Default)
+ 
+   @SuppressLint("WrongConstant", "DiscouragedApi")
+@@ -630,6 +641,7 @@ open class FileSystemLegacyModule : Module() {
+ 
+     AsyncFunction("networkTaskCancelAsync") { uuid: String ->
+       val taskHandler = taskHandlers[uuid]
++      if (taskHandler == null) stoppedBeforeStart.add(uuid)
+       taskHandler?.call?.cancel()
+     }
+ 
+@@ -639,18 +651,23 @@ open class FileSystemLegacyModule : Module() {
+       if (fileUri.scheme != "file") {
+         throw IOException("Unsupported scheme for location '$fileUri'.")
+       }
++      if (stoppedBeforeStart.remove(uuid)) {
++        promise.resolve(null)
++        return@AsyncFunction
++      }
+       val progressListener: ProgressListener = object : ProgressListener {
+         var mLastUpdate: Long = -1
+         override fun update(bytesRead: Long, contentLength: Long, done: Boolean) {
+-          val downloadProgress = Bundle()
+-          val downloadProgressData = Bundle()
+           val totalBytesWritten = bytesRead + (resumeData?.toLong() ?: 0)
+           val totalBytesExpectedToWrite = contentLength + (resumeData?.toLong() ?: 0)
+           val currentTime = System.currentTimeMillis()
+ 
+           // Throttle events. Sending too many events will block the JS event loop.
+           // Make sure to send the last event when we're at 100%.
++          // [whisper patch] Bundles are allocated only for events actually sent.
+           if (currentTime > mLastUpdate + MIN_EVENT_DT_MS || totalBytesWritten == totalBytesExpectedToWrite) {
++            val downloadProgress = Bundle()
++            val downloadProgressData = Bundle()
+             mLastUpdate = currentTime
+             downloadProgressData.putDouble("totalBytesWritten", totalBytesWritten.toDouble())
+             downloadProgressData.putDouble("totalBytesExpectedToWrite", totalBytesExpectedToWrite.toDouble())
+@@ -691,6 +708,7 @@ open class FileSystemLegacyModule : Module() {
+         call,
+         fileUri.toFile(),
+         resumeData != null,
++        resumeData?.toLongOrNull() ?: 0L,
+         promise
+       )
+       moduleCoroutineScope.launch {
+@@ -700,7 +718,11 @@ open class FileSystemLegacyModule : Module() {
+ 
+     AsyncFunction("downloadResumablePauseAsync") { uuid: String ->
+       val taskHandler = taskHandlers[uuid]
+-        ?: throw IOException("No download object available")
++      if (taskHandler == null) {
++        // [whisper patch] Not started yet: make sure it never does.
++        stoppedBeforeStart.add(uuid)
++        return@AsyncFunction Bundle().apply { putString("resumeData", null) }
++      }
+ 
+       if (taskHandler !is DownloadTaskHandler) {
+         throw FileSystemCannotFindTaskException()
+@@ -926,20 +948,48 @@ open class FileSystemLegacyModule : Module() {
+     val call: Call,
+     val file: File,
+     val isResume: Boolean,
++    val resumeOffset: Long,
+     val promise: Promise
+   )
+ 
+   private suspend fun downloadResumableTask(params: DownloadResumableTaskParams) = withContext(Dispatchers.IO) {
+-    val (options, call, file, isResume, promise) = params
++    val (options, call, file, isResume, resumeOffset, promise) = params
+     try {
++      fileLocks.getOrPut(file.absolutePath) { Mutex() }.withLock {
++      // [whisper patch] The Range header asked for bytes from resumeOffset on.
++      // If a previous writer appended past that point after the offset was
++      // read, those bytes would be duplicated: trim back to the offset.
++      if (isResume && file.length() > resumeOffset) {
++        RandomAccessFile(file, "rw").use { it.setLength(resumeOffset) }
++      }
+       val response = call.execute()
+       val responseBody = response.body
+-      val input = BufferedInputStream(responseBody!!.byteStream())
+-      val output = FileOutputStream(file, isResume)
+-      val data = ByteArray(1024)
+-      var count: Int
+-      while (input.read(data).also { count = it } != -1) {
+-        output.write(data, 0, count)
++      val input = responseBody!!.byteStream()
++      // [whisper patch] Was a 1 KB read/write loop on an unbuffered stream:
++      // ~1M write syscalls per GB, the throughput ceiling on phones. Fill a
++      // 256 KB chunk, write it whole. A chunk interrupted by pause/cancel is
++      // dropped entirely, so the file only ever holds complete writes and its
++      // length is always a correct resume offset.
++      FileOutputStream(file, isResume).use { output ->
++        val data = ByteArray(256 * 1024)
++        var eof = false
++        while (!eof && !call.isCanceled()) {
++          var filled = 0
++          while (filled < data.size) {
++            val n = input.read(data, filled, data.size - filled)
++            if (n == -1) {
++              eof = true
++              break
++            }
++            filled += n
++          }
++          if (filled > 0 && !call.isCanceled()) output.write(data, 0, filled)
++        }
++      }
++      if (call.isCanceled()) {
++        response.close()
++        promise.resolve(null)
++        return@withLock
+       }
+       val result = Bundle().apply {
+         putString("uri", Uri.fromFile(file).toString())
+@@ -949,6 +999,7 @@ open class FileSystemLegacyModule : Module() {
+       }
+       response.close()
+       promise.resolve(result)
++      }
+       null
+     } catch (e: Exception) {
+       if (call.isCanceled()) {

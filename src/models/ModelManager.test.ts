@@ -148,12 +148,44 @@ describe('download', () => {
     expect(M.getStatus(spec.id).downloading).toBe(true);
   });
 
-  it('keeps the partial bytes when the connection drops, and resumes from them', async () => {
-    const first = M.download(spec);
+  /** Fail the live native call, then each automatic retry, until the run
+   *  gives up (3 retries with backoff, all on fake time). */
+  const failEveryAttempt = async (message: string, onEach?: () => void) => {
+    for (let n = 0; n <= 3; n++) {
+      await vi.waitFor(() => expect(fs.downloads.length).toBe(n + 1));
+      onEach?.();
+      fs.downloads[n]!.fail(message);
+      await tick();
+      await vi.advanceTimersByTimeAsync(20_000);
+    }
+  };
+
+  it('retries a dropped connection by itself, resuming from the bytes on disk', async () => {
+    vi.useFakeTimers();
+    const run = M.download(spec);
     await tick();
     fs.files.set(PART(), 157_000_000);
     fs.downloads[0]!.fail('timeout');
-    await expect(first).rejects.toThrow('timeout');
+    await tick();
+    expect(M.getStatus(spec.id)).toMatchObject({ downloading: true, retrying: 1 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.waitFor(() => expect(fs.downloads.length).toBe(2));
+    expect(fs.downloads[1]!.resumeData).toBe('157000000'); // HTTP Range offset
+    fs.downloads[1]!.finish({ status: 206 }, spec.sizeBytes);
+    await run;
+    expect(M.getStatus(spec.id)).toMatchObject({ installed: true, downloading: false });
+  });
+
+  it('keeps the partial bytes when retries run out, and resumes from them', async () => {
+    vi.useFakeTimers();
+    const first = M.download(spec);
+    const outcome = first.then(
+      () => null,
+      (e: Error) => e,
+    );
+    await tick();
+    await failEveryAttempt('timeout', () => fs.files.set(PART(), 157_000_000));
+    expect((await outcome)?.message).toContain('timeout');
     // Not reset to zero, and not left "downloading": paused, with its bytes.
     expect(M.getStatus(spec.id)).toMatchObject({
       downloading: false,
@@ -164,18 +196,38 @@ describe('download', () => {
 
     const second = M.download(spec);
     await tick();
-    expect(fs.downloads[1]!.resumeData).toBe('157000000'); // HTTP Range offset
-    fs.downloads[1]!.finish({ status: 206 }, spec.sizeBytes);
+    const last = fs.downloads.at(-1)!;
+    expect(last.resumeData).toBe('157000000');
+    last.finish({ status: 206 }, spec.sizeBytes);
     await second;
     expect(M.getStatus(spec.id).installed).toBe(true);
   });
 
   it('a failure with nothing on disk drops back to a plain Download', async () => {
+    vi.useFakeTimers();
+    const run = M.download(spec);
+    const outcome = run.then(
+      () => null,
+      (e: Error) => e,
+    );
+    await tick();
+    await failEveryAttempt('no route to host');
+    expect(await outcome).toBeInstanceOf(Error);
+    expect(M.getStatus(spec.id)).toMatchObject({ downloading: false, paused: false });
+  });
+
+  it('Pause during the retry wait stops the retries', async () => {
+    vi.useFakeTimers();
     const run = M.download(spec);
     await tick();
-    fs.downloads[0]!.fail('no route to host');
-    await expect(run).rejects.toThrow();
-    expect(M.getStatus(spec.id)).toMatchObject({ downloading: false, paused: false });
+    fs.files.set(PART(), 4096);
+    fs.downloads[0]!.fail('timeout');
+    await tick();
+    await M.pauseDownload(spec.id);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await run;
+    expect(fs.downloads.length).toBe(1);
+    expect(M.getStatus(spec.id)).toMatchObject({ downloading: false, paused: true });
   });
 
   it('never keeps an HTTP error page as a partial', async () => {
