@@ -1,0 +1,23 @@
+# Live voice mode must settle — reach "Listening…" (or a clear mic error on an
+# emulator with no real microphone) — and STAY there. On a real phone it
+# flipped between "Getting ready…" and "Paused" forever.
+appId: com.whisper.app
+---
+- launchApp:
+    clearState: false
+- extendedWaitUntil:
+    visible: "Ask anything…"
+    timeout: 600000
+- tapOn: "Live voice mode"
+- extendedWaitUntil:
+    visible: "(Listening…|Live conversation stopped)"
+    timeout: 900000
+- takeScreenshot: 04-live-settled
+# Hold for 20 s, then check nothing has bounced back.
+- extendedWaitUntil:
+    visible: "__never_present__"
+    timeout: 20000
+    optional: true
+- assertNotVisible: "Paused"
+- assertNotVisible: "Getting ready…"
+- takeScreenshot: 05-live-after-20s

@@ -1,0 +1,33 @@
+# Fresh install -> download the suggested model -> send "Hi" -> a reply with
+# its timing line appears. Drives the release APK the way a user does.
+appId: com.whisper.app
+---
+- launchApp:
+    clearState: true
+- tapOn:
+    text: "Allow"
+    optional: true
+- extendedWaitUntil:
+    visible: "Choose a model"
+    timeout: 120000
+- takeScreenshot: 01-first-run
+- tapOn: "Choose a model"
+- scrollUntilVisible:
+    element: "Download Llama 3.2 3B Instruct"
+    timeout: 30000
+- tapOn: "Download Llama 3.2 3B Instruct"
+- extendedWaitUntil:
+    visible: "Delete Llama 3.2 3B Instruct"
+    timeout: 1800000
+- takeScreenshot: 02-downloaded
+- back
+- extendedWaitUntil:
+    visible: "Ask anything…"
+    timeout: 600000
+- tapOn: "Ask anything…"
+- inputText: "Hi"
+- tapOn: "Send message"
+- extendedWaitUntil:
+    visible: ".*first word.*"
+    timeout: 600000
+- takeScreenshot: 03-first-reply

@@ -4,7 +4,9 @@
 // Applied during prebuild so it survives `expo prebuild --clean`.
 const { withAppBuildGradle, withGradleProperties } = require('@expo/config-plugins');
 
-const ABI = 'arm64-v8a';
+// WHISPER_ABI overrides it for CI's emulator smoke test, which runs on x86_64
+// (GitHub's Android emulators are x86_64; an arm64-only APK will not install).
+const ABI = process.env.WHISPER_ABI || 'arm64-v8a';
 
 function setGradleProperty(config) {
   return withGradleProperties(config, (cfg) => {
