@@ -15,6 +15,14 @@ appId: com.whisper.app
     element: "Download Llama 3.2 3B Instruct"
     timeout: 30000
 - tapOn: "Download Llama 3.2 3B Instruct"
+# The app confirms a multi-GB download. android:id/button1 is the dialog's
+# positive button; matching the text would also hit the rows' "Download".
+- extendedWaitUntil:
+    visible:
+      id: "android:id/button1"
+    timeout: 10000
+- tapOn:
+    id: "android:id/button1"
 - extendedWaitUntil:
     visible: "__never_present__"
     timeout: 5000
