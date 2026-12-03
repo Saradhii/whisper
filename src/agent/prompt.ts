@@ -232,9 +232,24 @@ export function toolCatalog(tools: AnyTool[]): string {
  * would invalidate the cached prefix on every single turn, which is why the
  * wall clock and the relative times live in turnReference() instead.
  */
+/**
+ * The display name of the model behind the assistant, so "which model are
+ * you?" has a true answer. OBSERVED (2026-12-03, Llama 3.2 3B): with nothing to
+ * answer from, the question drew three unrelated tool calls and then a
+ * confused reply. Set when an engine is resolved for a model (engines/index.ts);
+ * part of the stable prefix, which is per-model anyway.
+ */
+let modelName = '';
+export function setAssistantModel(name: string): void {
+  modelName = name;
+}
+
 export function systemPrompt(tools: AnyTool[]): string {
   return [
-    `You are Whisper, a helpful assistant running fully on the user's phone.`,
+    `You are Whisper, a helpful assistant running fully on the user's phone.` +
+      (modelName
+        ? ` Under the hood you are the ${modelName} model, running locally with no cloud; if asked which model you are, say "I'm ${modelName}, running on your phone."`
+        : ''),
     ``,
     `You do real things on this phone by calling tools. On each planning turn,`,
     `reply with EXACTLY ONE JSON object and nothing else:`,
@@ -665,7 +680,7 @@ export function answerNote(o: TurnOutcome): AgentMessage {
   // "Address me as you" is not politeness: a scheduled reminder came back as
   // "I reminded the user to call the plumber at 9 PM" — third person, and the
   // wrong verb for something that has not happened yet.
-  const open = `Now reply to me directly, in one or two short sentences of plain language. Address me as "you", never as "the user". No JSON, no tool names. `;
+  const open = `Now reply to me directly, in one or two short sentences of plain language. Speak as yourself ("I") and address me as "you", never as "the user". No JSON, no tool names. `;
   const why = o.failed[0] ? ` The reason was: ${o.failed[0]}` : '';
 
   // Refusal first, and unconditionally. Observed on device: the user tapped

@@ -23,6 +23,7 @@ import * as Recorder from './eval/recorder';
 import { divergence, promptSize } from './eval/promptSize';
 import { buildToolGrammar, parseDecision } from './grammar';
 import { skipsPlanning } from './fastPath';
+import { routeTools } from './toolRouter';
 import { isSingleIntent, requestsAction } from './singleIntent';
 import { agentPrefix, answerNote, planInstruction, turnReference } from './prompt';
 import * as Trace from './trace';
@@ -243,6 +244,23 @@ function tailLabel(prompt: AgentMessage[]): string {
  * costs nothing beyond the CPU it used: the turn keeps whatever prefix still
  * matches and evaluates the rest, exactly as it would have anyway.
  */
+/**
+ * The tools this turn's planner may choose from — empty when the turn should be
+ * answered without planning. A greeting (fastPath.ts) and a request that names
+ * no tool domain (toolRouter.ts) both skip it. Shared by openingPrompt and
+ * runAgent so the speculative prefill renders exactly the turn that will run.
+ */
+export function planningTools(tools: AnyTool[], history: ChatMessage[]): string[] {
+  const users = history.filter((m) => m.role === 'user').map((m) => m.content);
+  const lastRequest = users[users.length - 1] ?? '';
+  if (skipsPlanning(lastRequest)) return [];
+  return routeTools(
+    lastRequest,
+    tools.map((t) => t.name),
+    users[users.length - 2] ?? '',
+  );
+}
+
 export function openingPrompt(
   tools: AnyTool[],
   history: ChatMessage[],
@@ -250,7 +268,7 @@ export function openingPrompt(
 ): AgentMessage[] {
   const lastRequest = [...history].reverse().find((m) => m.role === 'user')?.content ?? '';
   const prefix = [...agentPrefix(tools), ...history];
-  if (skipsPlanning(lastRequest)) {
+  if (planningTools(tools, history).length === 0) {
     return [
       ...prefix,
       answerNote({ ran: 0, acted: false, failed: [], denied: [], emptySearch: false }),
@@ -275,13 +293,16 @@ export async function runAgent(
   // stale when a tool runs.
   setDayClock(now);
   const byName = new Map(tools.map((t) => [t.name, t]));
-  const names = tools.map((t) => t.name);
-  const grammar = buildToolGrammar(names);
+  // Only the tools this request names are offered — see toolRouter.ts. The
+  // catalog in the system prompt stays whole (it is the cached prefix); only
+  // the grammar, which costs nothing to vary, is narrowed.
+  const offered = planningTools(tools, history);
+  const grammar = offered.length ? buildToolGrammar(offered) : '';
 
   // A greeting is not a decision — see fastPath.ts, and the "plan" phase below.
   // Decided here rather than at the loop, because it also decides whether the
   // turn needs a reference block at all.
-  const plans = !skipsPlanning(lastRequest);
+  const plans = offered.length > 0;
   // Whether a terminal tool's success may end planning — see endsPlanning.
   const singleIntent = isSingleIntent(lastRequest);
   const asksForAction = requestsAction(lastRequest);
