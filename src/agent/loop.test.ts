@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import type { AgentMessage, Engine, GenerateResult } from '@/src/engines/types';
-import { approxTokens, clampResult, runAgent, type AgentEvent } from './loop';
+import { approxTokens, clampResult, openingPrompt, runAgent, type AgentEvent } from './loop';
 import { agentPrefix } from './prompt';
 import * as Trace from './trace';
 import { defineTool } from './types';
@@ -836,5 +836,30 @@ describe('runAgent — post-tool planning skip', () => {
     const relay = fakeEngine([READ, RESPOND, 'Here is your schedule.']);
     await runAgent(relay.engine, [calendar], user('email Priya my schedule for tomorrow'), cb([]));
     expect(planning(relay.seen)).toHaveLength(2);
+  });
+});
+
+describe('openingPrompt — what the composer prefills while the user types', () => {
+  // The speculative prefill is worth exactly as much as this equality: a
+  // prompt that differs by one byte from the turn's first generation warms a
+  // prefix the turn then misses, and nothing reports it.
+  const now = new Date(2026, 7, 12, 9, 15);
+  const noop = { onEvent: () => {}, confirm: async () => true };
+
+  it('is byte-identical to the first planning prompt', async () => {
+    const history = [{ role: 'user' as const, content: 'echo hello please' }];
+    const { engine, seen } = fakeEngine(['{"respond": true}', 'Hello.']);
+    await runAgent(engine, [echoTool], history, noop, now);
+    expect(seen[0]!.grammar).toBe(true);
+    expect(seen[0]!.messages).toEqual(openingPrompt([echoTool], history, now));
+  });
+
+  it('is byte-identical to the answer prompt on a fast-pathed turn', async () => {
+    const history = [{ role: 'user' as const, content: 'thanks' }];
+    const { engine, seen } = fakeEngine(['You are welcome.']);
+    await runAgent(engine, [echoTool], history, noop, now);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.grammar).toBe(false);
+    expect(seen[0]!.messages).toEqual(openingPrompt([echoTool], history, now));
   });
 });
