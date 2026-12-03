@@ -230,6 +230,35 @@ function tailLabel(prompt: AgentMessage[]): string {
   );
 }
 
+/**
+ * The prompt of the FIRST generation `runAgent` will run for `history` — the
+ * planning prompt, or the answer prompt on a fast-pathed turn — rendered by
+ * the same pieces the loop uses (pinned by loop.test.ts).
+ *
+ * Exists for speculative prefill while the user is still typing: the composer
+ * prewarms this for the current draft, so when send is tapped the whole
+ * opening prompt is usually already in the KV cache and the first generation
+ * starts decoding instead of evaluating ~250 tokens. llama.cpp's reuse is a
+ * longest-common-prefix match, so a prewarm for a draft that then changed
+ * costs nothing beyond the CPU it used: the turn keeps whatever prefix still
+ * matches and evaluates the rest, exactly as it would have anyway.
+ */
+export function openingPrompt(
+  tools: AnyTool[],
+  history: ChatMessage[],
+  now: Date = new Date(),
+): AgentMessage[] {
+  const lastRequest = [...history].reverse().find((m) => m.role === 'user')?.content ?? '';
+  const prefix = [...agentPrefix(tools), ...history];
+  if (skipsPlanning(lastRequest)) {
+    return [
+      ...prefix,
+      answerNote({ ran: 0, acted: false, failed: [], denied: [], emptySearch: false }),
+    ];
+  }
+  return [...prefix, turnReference(now, lastRequest), planInstruction([])];
+}
+
 export async function runAgent(
   engine: Engine,
   tools: AnyTool[],

@@ -32,7 +32,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 
 import { parseDecision } from '@/src/agent/grammar';
-import { runAgent, type AgentEvent } from '@/src/agent/loop';
+import { openingPrompt, runAgent, type AgentEvent } from '@/src/agent/loop';
 import { agentPrefix, localDate, toolPromptReserve } from '@/src/agent/prompt';
 import { TOOLS } from '@/src/agent/tools';
 import * as Trace from '@/src/agent/trace';
@@ -458,6 +458,50 @@ export default function Chat() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on warmFor
   }, [warmFor]);
+
+  // Speculative prefill while the user types. Once the draft has been still for
+  // DRAFT_IDLE_MS, evaluate the exact prompt the turn's first generation will
+  // render for it (openingPrompt), so that tapping send finds it already in the
+  // KV cache and the planner starts DECODING at once instead of first
+  // evaluating ~250 tokens of request, reference block and instruction. Most
+  // people pause before they tap send; that pause is now the prefill.
+  //
+  // Free when it misses. llama.cpp keeps the longest common prefix, so a draft
+  // that changes after its prewarm costs only the CPU already spent, and every
+  // keystroke cancels a prewarm still queued or running (the effect cleanup,
+  // then generate()'s own cancelPrewarm() if send comes first). The history is
+  // budgeted exactly as the warmFor effect above budgets it.
+  //
+  // Skipped with an image attached (that turn takes the plain-chat path) and
+  // for models that do not run the agent.
+  const draft = input.trim();
+  useEffect(() => {
+    if (!draft || busy || !ready || !active?.tools || image) return;
+    const spec = active;
+    const turnAtDraft = turnRef.current;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void (async () => {
+        const engine = engineFor(spec);
+        const history = await budgetedHistory(
+          engine,
+          spec.nCtx,
+          messages.map((m) => ({ ...m })),
+          true,
+        ).catch(() => null);
+        if (!history || cancelled || turnRef.current !== turnAtDraft) return;
+        await engine.prewarm?.(
+          openingPrompt(TOOLS, [...history, { role: 'user', content: draft }], new Date()),
+        );
+      })();
+    }, DRAFT_IDLE_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      engineFor(spec).cancelPrewarm?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the draft and turn state
+  }, [draft, busy, ready, active, image]);
 
   // Takes the text explicitly rather than reading `input`, so a suggestion chip
   // can send its own text in one tap — routing it through setInput would only
@@ -1216,6 +1260,9 @@ const AssistantBubble = memo(function AssistantBubble({
 
 // Drop the UI-only `image` field and any reasoning before handing history back
 // to the model — replaying thoughts wastes context and confuses small models.
+/** How long the draft must sit still before it is speculatively prefilled. */
+const DRAFT_IDLE_MS = 600;
+
 const stripImage = ({ role, content }: UiMessage): ChatMessage => ({
   role,
   content: role === 'assistant' ? splitThinking(content).answer : content,

@@ -37,7 +37,7 @@ import path from 'path';
 
 import { afterAll, beforeAll, describe, it } from 'vitest';
 
-import { runAgent } from '@/src/agent/loop';
+import { openingPrompt, runAgent } from '@/src/agent/loop';
 import { agentPrefix } from '@/src/agent/prompt';
 import type { AgentMessage, ChatMessage, Engine, GenerateResult } from '@/src/engines/types';
 
@@ -65,6 +65,11 @@ const REPEATS = Math.max(1, Number(process.env.BENCH_REPEATS ?? 1));
 const ONLY = process.env.BENCH_ONLY?.split(',').map((s) => s.trim()).filter(Boolean);
 const OUT = process.env.BENCH_OUT ?? path.join(os.tmpdir(), 'whisper-turn-bench.json');
 const SEED = 7;
+/** Simulate the composer's speculative prefill (app/index.tsx): before each
+ *  turn, evaluate `openingPrompt` for the request the user is about to send,
+ *  as the pause before tapping send would. The prefill is NOT counted in the
+ *  turn — that is the point — and is reported on its own. */
+const DRAFT_PREFILL = process.env.BENCH_DRAFT_PREFILL === '1';
 
 type Gen = {
   phase: 'plan' | 'answer';
@@ -142,6 +147,14 @@ async function runTurn(model: RealModel, id: string): Promise<TurnRow[]> {
     history.push({ role: 'user', content: turn.user });
     const gens: Gen[] = [];
     const answers = [...turn.confirmations];
+    if (DRAFT_PREFILL) {
+      // The app prewarms with no chat_template_kwargs, so the generation
+      // prompt differs from the turn's only after the assistant header.
+      await model.complete(
+        openingPrompt(tools, history, now).map((m) => ({ role: m.role, content: m.content })),
+        { maxTokens: 1, temperature: 0 },
+      );
+    }
     let ttft = 0;
     let toolsRun = 0;
     let answer = '';
@@ -222,7 +235,7 @@ describeReal('turn latency (host stand-in for a phone)', () => {
 
     const fmt = (ms: number) => (ms / 1000).toFixed(2);
     const lines = [
-      `threads=${process.env.WHISPER_EVAL_THREADS ?? 'default'} batch=${process.env.WHISPER_EVAL_BATCH ?? 'default'} repeats=${REPEATS}`,
+      `threads=${process.env.WHISPER_EVAL_THREADS ?? 'default'} batch=${process.env.WHISPER_EVAL_BATCH ?? 'default'} repeats=${REPEATS} draft-prefill=${DRAFT_PREFILL ? 'on' : 'off'}`,
       `prewarm (system prefix, once per launch without a snapshot): ${prewarm.tokens} tok, ${fmt(prewarm.ms)} s`,
       '',
       '| scenario | user | plans | tools | prefill tok | decode tok | TTFT s | total s |',
