@@ -51,7 +51,9 @@ maestro test .github/smoke/download.yaml --test-output-dir "$OUT/download" || st
 # Wait for the model file, logging its size every 30 s. Fails fast if no
 # bytes arrive for 5 minutes, instead of waiting out the whole budget.
 MODEL=/data/data/$APP/files/models/llama-3.2-3b-q4km.gguf
-size_of() { adb shell "stat -c %s $1 2>/dev/null" | tr -d '\r'; }
+# Prints nothing for a missing file. Never fails: under set -e -o pipefail a
+# failing `part=$(size_of ...)` would end the script (third run, 2026-12-03).
+size_of() { adb shell "stat -c %s $1 2>/dev/null" 2>/dev/null | tr -d '\r' || true; }
 dl_start=$(date +%s); last=-1; last_change=$dl_start; dl_result=timeout
 while [ "$status" -eq 0 ]; do
   now=$(date +%s)
