@@ -1,3 +1,4 @@
+import { setAssistantModel } from '@/src/agent/prompt';
 import type { ModelSpec } from '@/src/models/catalog';
 import { LlamaEngine } from './LlamaEngine';
 import type { Engine } from './types';
@@ -14,6 +15,8 @@ export type {
 
 /** Resolve the engine responsible for a model. */
 export function engineFor(spec: ModelSpec): Engine {
+  // The agent's system prompt names the model it runs on — see prompt.ts.
+  setAssistantModel(spec.name);
   switch (spec.engine) {
     case 'llama':
       return LlamaEngine;

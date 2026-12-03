@@ -11,6 +11,8 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { AppState } from 'react-native';
 import { z } from 'zod';
 
+import type { ReplyTiming } from './timing';
+
 export type StoredTool = {
   name: string;
   label: string;
@@ -34,6 +36,11 @@ export type StoredMessage = {
   tool?: StoredTool;
   plan?: StoredPlan;
   error?: boolean;
+  /** When a user message was sent (epoch ms). Absent on chats saved before
+   *  timestamps existed. */
+  at?: number;
+  /** Latency of the assistant reply this row closes. Absent on older chats. */
+  timing?: ReplyTiming;
 };
 
 export type ConversationMeta = {
@@ -63,6 +70,18 @@ const StoredMessageSchema: z.ZodType<StoredMessage> = z.object({
     })
     .optional(),
   error: z.boolean().optional(),
+  // Timestamps are decoration: a malformed one is dropped rather than taking
+  // the whole message down with it.
+  at: z.number().optional().catch(undefined),
+  timing: z
+    .object({
+      start: z.number(),
+      firstToken: z.number().optional(),
+      end: z.number(),
+      stopped: z.boolean().optional(),
+    })
+    .optional()
+    .catch(undefined),
 });
 
 const ConversationFileSchema = z.object({
@@ -70,7 +89,12 @@ const ConversationFileSchema = z.object({
     .array(z.unknown())
     .catch([])
     .transform((list) =>
-      list.flatMap((m) => (StoredMessageSchema.safeParse(m).success ? [m as StoredMessage] : [])),
+      // The parsed value, not the raw one, so a field the schema repaired
+      // (a bad timestamp caught to undefined) does not reach the UI as-is.
+      list.flatMap((m) => {
+        const r = StoredMessageSchema.safeParse(m);
+        return r.success ? [r.data] : [];
+      }),
     ),
 });
 

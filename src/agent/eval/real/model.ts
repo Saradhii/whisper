@@ -55,7 +55,7 @@ const THREADS = process.env.WHISPER_EVAL_THREADS ? Number(process.env.WHISPER_EV
 const BATCH = process.env.WHISPER_EVAL_BATCH ? Number(process.env.WHISPER_EVAL_BATCH) : undefined;
 
 /** Extra stop strings, mirroring `spec.stop` for this model in the catalog. */
-const STOP = ['<|im_end|>'];
+const STOP = process.env.WHISPER_EVAL_STOP?.split(',') ?? ['<|im_end|>'];
 
 /**
  * Hard ceiling on one generation, in ms.

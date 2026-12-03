@@ -144,6 +144,14 @@ describe('runScenario — each assertion class fails when it should', () => {
         { text: 'Your battery is at 72%.' },
       ],
       tools: ['set_alarm', 'get_battery'],
+      // Names both domains, so the router (toolRouter.ts) offers both tools and
+      // the wrong one is a decision the grammar can actually produce.
+      turns: [
+        {
+          user: 'set an alarm for 7am before my battery dies',
+          expect: { calls: [{ name: 'set_alarm', args: { hour: 7, minute: 0 } }] },
+        },
+      ],
     });
     const run = await runScenario(s, engineFor(s));
     const score = run.turns[0]!.score;

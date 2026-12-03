@@ -4,7 +4,7 @@
 import { requestRecordingPermissionsAsync } from 'expo-audio';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { startRecording, stopRecording } from './recorder';
+import { startRecording, stopRecording, stopRecordingDetailed, type RecordingResult } from './recorder';
 import * as Tts from './tts/TtsService';
 import { isModelDownloaded, loadWhisper, transcribe } from './SpeechService';
 
@@ -76,7 +76,13 @@ export function useVoiceInput(onText: (text: string) => void) {
     activeRef.current = false;
     setState({ status: 'transcribing' });
     try {
-      const pcm = stopRecording();
+      const rec = stopRecordingDetailed();
+      const problem = micProblem(rec);
+      if (problem) {
+        setState({ status: 'error', message: problem });
+        return;
+      }
+      const pcm = rec.pcm;
       if (!pcm || pcm.length === 0) {
         setState({ status: 'idle' });
         return;
@@ -100,4 +106,19 @@ export function useVoiceInput(onText: (text: string) => void) {
   const reset = useCallback(() => setState({ status: 'idle' }), []);
 
   return { state, start, stop, cancel, reset };
+}
+
+/** A user-facing explanation when the mic, not the speaker, was the problem;
+ *  null when the recording is usable (or simply too short to judge). */
+function micProblem(rec: RecordingResult): string | null {
+  if (rec.error && rec.error.code !== 'preempted') return rec.error.message;
+  switch (rec.health) {
+    case 'no-frames':
+    case 'stalled':
+      return "The microphone didn't deliver any audio. Try again.";
+    case 'silenced':
+      return 'Android is muting the microphone for this app. Check the microphone privacy toggle, or whether another app is recording.';
+    default:
+      return null;
+  }
 }

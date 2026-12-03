@@ -5,6 +5,11 @@
 // nothing and writes no file — it's a pure PCM streamer. Trusting the shipped
 // type is what crashed voice input ("startsWith of undefined"). These
 // declarations match the ACTUAL native behavior, verified against source.
+// Our patch (patches/@fugood+react-native-audio-pcm-stream+1.1.4.patch) adds
+// two DeviceEventEmitter events beside 'data': 'RNLiveAudioStreamError'
+// (string: start_failed | read_failed:<code> | exception:<msg>) and
+// 'RNLiveAudioStreamStatus' ('active' | 'silenced', API 29+). src/voice/mic.ts
+// subscribes to all three directly; use it rather than this module.
 declare module '@fugood/react-native-audio-pcm-stream' {
   export interface Options {
     sampleRate: number;
@@ -12,6 +17,7 @@ declare module '@fugood/react-native-audio-pcm-stream' {
     bitsPerSample: 8 | 16;
     audioSource?: number;
     wavFile: string; // accepted but unused by this streaming module
+    /** Bytes per 'data' chunk (raised to AudioRecord's minimum). */
     bufferSize?: number;
   }
   export interface Subscription {

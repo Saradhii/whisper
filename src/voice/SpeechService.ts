@@ -7,6 +7,9 @@ import { Buffer } from 'buffer';
 import * as FileSystem from 'expo-file-system/legacy';
 import { initWhisper, type WhisperContext } from 'whisper.rn';
 
+import { normalizePeak } from './pcm';
+import { cleanTranscript } from './transcript';
+
 const SAMPLE_RATE = 16000;
 const WAV_PATH = FileSystem.cacheDirectory + 'whisper-input.wav';
 
@@ -45,6 +48,11 @@ export type STTProgress = { phase: 'downloading' | 'loading'; progress: number }
 
 let context: WhisperContext | null = null;
 let loading: Promise<WhisperContext> | null = null;
+// The transcription in flight, so unload never frees the context under it.
+let transcribing: Promise<unknown> = Promise.resolve();
+// Bumped by every loadWhisper(); an unload that started before a newer load
+// request must not free the context that request is about to use.
+let wanted = 0;
 
 export async function isModelDownloaded(): Promise<boolean> {
   return (await FileSystem.getInfoAsync(WHISPER_PATH)).exists;
@@ -52,6 +60,7 @@ export async function isModelDownloaded(): Promise<boolean> {
 
 /** Ensure the whisper model is downloaded and a context is loaded. */
 export function loadWhisper(onProgress?: (p: STTProgress) => void): Promise<WhisperContext> {
+  wanted++;
   if (context) return Promise.resolve(context);
   if (loading) return loading;
 
@@ -89,10 +98,13 @@ export function loadWhisper(onProgress?: (p: STTProgress) => void): Promise<Whis
   return loading;
 }
 
-/** Transcribe captured mono 16-bit PCM (16 kHz) to text via a WAV file. */
+/** Transcribe captured mono 16-bit PCM (16 kHz) to text via a WAV file.
+ *  Returns '' when whisper heard no words (non-speech tags are stripped). */
 export async function transcribe(pcm: Int16Array, language = 'en'): Promise<string> {
   const ctx = await loadWhisper();
-  const wavBase64 = buildWavBase64(pcm, SAMPLE_RATE);
+  // VOICE_RECOGNITION captures are quiet by spec (no AGC); bring the peak up
+  // to a normal level before whisper sees it.
+  const wavBase64 = buildWavBase64(normalizePeak(pcm), SAMPLE_RATE);
   await FileSystem.writeAsStringAsync(WAV_PATH, wavBase64, {
     encoding: FileSystem.EncodingType.Base64,
   });
@@ -100,16 +112,23 @@ export async function transcribe(pcm: Int16Array, language = 'en'): Promise<stri
     language,
     maxThreads: 4,
   });
+  transcribing = promise.catch(() => {});
   const { result } = await promise;
   await FileSystem.deleteAsync(WAV_PATH, { idempotent: true });
-  return typeof result === 'string' ? result.trim() : '';
+  return typeof result === 'string' ? cleanTranscript(result) : '';
 }
 
 /** Free the whisper context (e.g. under memory pressure while an LLM loads). */
 export async function unloadWhisper(): Promise<void> {
+  const want = wanted;
+  // Never free the context under a load or a transcription still running.
+  if (loading) await loading.catch(() => {});
+  await transcribing;
+  if (want !== wanted) return; // someone asked for whisper again meanwhile
   if (context) {
-    await context.release();
+    const ctx = context;
     context = null;
+    loading = null;
+    await ctx.release();
   }
-  loading = null;
 }

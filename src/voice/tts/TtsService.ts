@@ -27,6 +27,17 @@ let playerWavPath: string | null = null; // deleted when its playback is stopped
 let seq = 0; // cancels stale playback when a newer utterance starts
 let clipSeq = 0; // unique suffix for streamed clips so their wavs never collide
 let activeStream: { cancel: () => void } | null = null; // live streaming session
+// The synthesis in flight, so unload never destroys the engine under it.
+let synthesizing: Promise<unknown> = Promise.resolve();
+// Bumped by every engine request; an unload that started before a newer
+// request must not destroy the engine that request is about to use.
+let wanted = 0;
+
+function synth(eng: TtsEngine, text: string, sid: number) {
+  const p = eng.generateSpeech(text, { sid });
+  synthesizing = p.catch(() => {});
+  return p;
+}
 
 export type TtsDownloadProgress = { progress: number }; // 0..1
 
@@ -78,6 +89,7 @@ export async function ensureModel(onProgress?: (p: TtsDownloadProgress) => void)
 }
 
 async function getEngine(): Promise<TtsEngine> {
+  wanted++;
   if (engine) return engine;
   if (engineLoading) return engineLoading;
   engineLoading = (async () => {
@@ -92,6 +104,14 @@ async function getEngine(): Promise<TtsEngine> {
     engineLoading = null;
   });
   return engineLoading;
+}
+
+/** Download (if needed) and load the voice engine ahead of the first reply,
+ *  so live mode's first answer does not stall on an 80 MB download or model
+ *  load while the user waits in silence. */
+export async function warmUp(onProgress?: (p: TtsDownloadProgress) => void): Promise<void> {
+  if (!engine) await ensureModel(onProgress);
+  await getEngine();
 }
 
 // Strip markdown / reasoning so the spoken text is clean prose.
@@ -122,7 +142,7 @@ export async function speak(text: string, sid: number): Promise<number> {
   const mine = ++seq;
   const eng = await getEngine();
   if (mine !== seq) return 0; // superseded while the engine loaded
-  const audio = await eng.generateSpeech(clean, { sid });
+  const audio = await synth(eng, clean, sid);
   if (mine !== seq) return 0; // superseded while synthesizing
   const wavPath = `${FileSystem.cacheDirectory}tts-${mine}.wav`;
   await saveAudioToFile(audio, wavPath.replace('file://', ''));
@@ -191,7 +211,7 @@ export type SpeechStream = {
  * mode from "whole reply" down to "first sentence". Only one stream (or one-shot
  * speak) is active at a time.
  */
-export function speakStream(sid: number): SpeechStream {
+export function speakStream(sid: number, onError?: (e: unknown) => void): SpeechStream {
   activeStream?.cancel();
   const mine = ++seq;
   stopPlayer();
@@ -222,7 +242,7 @@ export function speakStream(sid: number): SpeechStream {
         if (!clean) continue;
         const eng = await getEngine();
         if (!owns() || cancelled) break;
-        const audio = await eng.generateSpeech(clean, { sid });
+        const audio = await synth(eng, clean, sid);
         if (!owns() || cancelled) break;
         const wavPath = `${FileSystem.cacheDirectory}tts-${mine}-${clipSeq++}.wav`;
         await saveAudioToFile(audio, wavPath.replace('file://', ''));
@@ -235,6 +255,13 @@ export function speakStream(sid: number): SpeechStream {
         await playToEnd(wavPath, audio.samples.length / rate, (c) => (cancelClip = c));
         cancelClip = null;
       }
+    } catch (e) {
+      // A synthesis/playback failure used to escape as an unhandled
+      // rejection and leave the queue non-empty, so end() never resolved and
+      // live mode hung in "Speaking". Drop the rest and report it.
+      queue.length = 0;
+      cancelClip = null;
+      onError?.(e);
     } finally {
       working = false;
       finishIfDrained();
@@ -306,9 +333,12 @@ export function stop(): void {
 /** Free the engine (e.g. under memory pressure). */
 export async function unload(): Promise<void> {
   stop();
-  if (engine) {
-    await engine.destroy().catch(() => {});
-    engine = null;
-  }
+  const want = wanted;
+  if (engineLoading) await engineLoading.catch(() => {});
+  await synthesizing;
+  if (want !== wanted) return; // the engine was asked for again meanwhile
+  const e = engine;
+  engine = null;
   engineLoading = null;
+  if (e) await e.destroy().catch(() => {});
 }

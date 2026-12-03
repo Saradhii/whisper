@@ -3,8 +3,6 @@ import * as ImagePicker from 'expo-image-picker';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { router } from 'expo-router';
 import {
-  type ComponentProps,
-  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -17,28 +15,32 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
-  Image,
   Linking,
-  Platform,
   Share,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
-import Markdown from 'react-native-markdown-display';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Ionicons } from '@expo/vector-icons';
 
-import { parseDecision } from '@/src/agent/grammar';
 import { openingPrompt, runAgent, type AgentEvent } from '@/src/agent/loop';
 import { agentPrefix, localDate, toolPromptReserve } from '@/src/agent/prompt';
 import { TOOLS } from '@/src/agent/tools';
 import * as Trace from '@/src/agent/trace';
 import Composer from '@/src/chat/Composer';
 import DrawerMenu from '@/src/chat/DrawerMenu';
-import { ChatOrb, CHIP_ORB, ThinkingBubble } from '@/src/chat/ChatOrb';
+import { LiveElapsed, ThinkingBubble } from '@/src/chat/ChatOrb';
+import {
+  AssistantMessage,
+  ConfirmCard,
+  ErrorBubble,
+  PlanRow,
+  ToolChip,
+  UserBubble,
+} from '@/src/chat/MessageRows';
 import type { ThinkingPhase } from '@/src/chat/orbPhase';
 import { ensureVerified } from '@/src/models/verifyModel';
 import { Touchable, useTheme, useThemedStyles, type Colors } from '@/src/theme';
@@ -64,8 +66,8 @@ import {
   cancelConfirms,
   isMachinery,
   resolveConfirm,
+  stampTiming,
   toStored,
-  type ToolStatus,
   type UiMessage,
 } from '@/src/chat/rows';
 
@@ -74,6 +76,10 @@ import {
 let msgSeq = 0;
 const launchTag = Date.now().toString(36);
 const uid = () => `m${launchTag}-${++msgSeq}`;
+// Wall clock for message timestamps. Only ever called from event handlers and
+// turn callbacks, never during render; react-hooks/purity cannot tell those
+// apart from render code inside the component, so the read lives out here.
+const wallClock = () => Date.now();
 
 // Stable system prompt for the plain-chat path (agent turns build their own).
 // Date only, no time-of-day: llama.cpp reuses the KV cache for the longest
@@ -154,6 +160,13 @@ export default function Chat() {
   // truth beats a boolean plus a parallel phase that can drift out of step.
   const [thinking, setThinking] = useState<ThinkingPhase | null>(null);
   const [messages, setMessages] = useState<UiMessage[]>([]);
+  // When the in-flight turn started, for the live elapsed counter. State, not
+  // a ref, because the footer reads it — but it is set once per turn, so it
+  // costs one render per turn, not one per tick (the counter ticks itself).
+  const [turnStartedAt, setTurnStartedAt] = useState<number | null>(null);
+  // When this turn's first visible token arrived. A ref: it is only read when
+  // the turn settles and its timing is stamped onto the reply.
+  const firstTokenAtRef = useRef<number | null>(null);
   const producedRef = useRef(false); // did this turn yield any visible output?
   // Tokens arrive faster than React can paint. Buffer them and flush on an
   // animation-frame cadence so streaming is one cheap update per frame instead
@@ -280,6 +293,7 @@ export default function Chat() {
 
   // Buffer a streamed token; schedule a flush at ~30fps if one isn't pending.
   const appendToken = (token: string) => {
+    if (firstTokenAtRef.current === null) firstTokenAtRef.current = wallClock();
     pendingRef.current += token;
     if (!flushTimer.current) flushTimer.current = setTimeout(flushTokens, 33);
   };
@@ -508,11 +522,18 @@ export default function Chat() {
   // be readable on the next render.
   const sendText = async (text: string, attachedImage?: string) => {
     if ((!text && !attachedImage) || busy || !ready || !active) return;
-    const userMsg: UiMessage = { id: uid(), role: 'user', content: text, image: attachedImage };
+    const sentAt = wallClock();
+    const userMsg: UiMessage = {
+      id: uid(),
+      role: 'user',
+      content: text,
+      image: attachedImage,
+      at: sentAt,
+    };
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
     setImage(null);
-    await runModel([...messages, userMsg], attachedImage);
+    await runModel([...messages, userMsg], attachedImage, sentAt);
   };
 
   const send = () => void sendText(input.trim(), image ?? undefined);
@@ -538,7 +559,12 @@ export default function Chat() {
   };
 
   // One model turn: `turnMessages` ends with the user message to answer.
-  const runModel = async (turnMessages: UiMessage[], attachedImage?: string) => {
+  // `startedAt` is when the user sent it (a retry starts its own clock).
+  const runModel = async (
+    turnMessages: UiMessage[],
+    attachedImage?: string,
+    startedAt: number = wallClock(),
+  ) => {
     if (!active) return;
     const turn = ++turnRef.current;
     // True once this turn has been abandoned (abortTurn: new chat, chat
@@ -554,6 +580,8 @@ export default function Chat() {
     engine.cancelPrewarm?.();
     setBusy(true);
     setThinking({ kind: 'thinking' }); // orb up immediately, during prefill
+    setTurnStartedAt(startedAt);
+    firstTokenAtRef.current = null;
     producedRef.current = false;
     lastBubbleTextRef.current = '';
     abortRef.current = { aborted: false };
@@ -614,8 +642,22 @@ export default function Chat() {
       // clearing it here would let a second send through mid-generation.
       if (!stale()) {
         finishStreaming();
+        // Stamp the turn's latency onto its reply in the same batch that
+        // clears `busy`, so the idle save below persists it with the message.
+        // Queued after finishStreaming's flush and any error row, so the
+        // reply row it targets already exists. A stopped turn keeps its
+        // duration too — "stopped after 40s" is still worth knowing.
+        const firstToken = firstTokenAtRef.current;
+        const timing = {
+          start: startedAt,
+          end: wallClock(),
+          ...(firstToken !== null ? { firstToken } : {}),
+          ...(abortRef.current.aborted ? { stopped: true } : {}),
+        };
+        setMessages((prev) => stampTiming(prev, timing));
         setBusy(false);
         setThinking(null);
+        setTurnStartedAt(null);
       }
     }
   };
@@ -654,6 +696,7 @@ export default function Chat() {
     // mode over an empty chat until something else touched the state.
     setThinking(null);
     setBusy(false);
+    setTurnStartedAt(null);
   };
 
   // Only follow the stream when the user is already at the bottom — otherwise
@@ -679,16 +722,27 @@ export default function Chat() {
     listRef.current?.scrollToEnd({ animated: true });
   };
 
+  // Read a reply aloud. Stable, and reads the voice from the store at call
+  // time, so passing it to every memoized reply row costs no re-renders.
+  const speak = useCallback((text: string) => {
+    void Tts.speak(text, TtsStore.get().voiceSid);
+  }, []);
+
   const bubbleActions = (item: UiMessage) => {
     const text = item.role === 'assistant' ? splitThinking(item.content).answer : item.content;
     if (!text) return;
+    // Only the latest reply has an action row; long-press is how every older
+    // one is still copied, shared, or read aloud.
     Alert.alert(
       'Message',
       text.length > 120 ? `${text.slice(0, 120)}…` : text,
       [
         { text: 'Copy', onPress: () => void Clipboard.setStringAsync(text) },
         { text: 'Share', onPress: () => void Share.share({ message: text }) },
-        { text: 'Cancel', style: 'cancel' },
+        ...(item.role === 'assistant' && tts.enabled
+          ? [{ text: 'Read aloud', onPress: () => speak(text) }]
+          : []),
+        { text: 'Cancel', style: 'cancel' as const },
       ],
       { cancelable: true },
     );
@@ -836,19 +890,31 @@ export default function Chat() {
                 status={item.tool.status}
               />
             ) : item.error ? (
-              <ErrorBubble content={item.content} />
+              <ErrorBubble
+                content={item.content}
+                start={item.timing?.start}
+                firstToken={item.timing?.firstToken}
+                end={item.timing?.end}
+                stopped={item.timing?.stopped}
+              />
             ) : item.role === 'user' ? (
               <Touchable feedback="none" onLongPress={() => bubbleActions(item)} delayLongPress={300}>
-                <UserBubble content={item.content} image={item.image} />
+                <UserBubble content={item.content} image={item.image} at={item.at} />
               </Touchable>
             ) : (
               <Touchable feedback="none" onLongPress={() => bubbleActions(item)} delayLongPress={300}>
-                <AssistantBubble
+                {/* Timing is spread as primitives so the row's memo still
+                    skips settled replies during a later reply's streaming. */}
+                <AssistantMessage
                   content={item.content}
                   streaming={item.id === streamingId}
-                  canSpeak={tts.enabled}
-                  voiceSid={tts.voiceSid}
+                  showActions={item.id === lastAssistantId && !busy}
+                  onSpeak={tts.enabled ? speak : undefined}
                   onRegenerate={item.id === lastAssistantId && !busy ? regenerate : undefined}
+                  start={item.timing?.start}
+                  firstToken={item.timing?.firstToken}
+                  end={item.timing?.end}
+                  stopped={item.timing?.stopped}
                 />
               </Touchable>
             )
@@ -876,7 +942,16 @@ export default function Chat() {
               </View>
             ) : null
           }
-          ListFooterComponent={thinking ? <ThinkingBubble phase={thinking} /> : null}
+          // While a turn runs: the orb + phase + live counter during a wait,
+          // and just the counter (where the meta line will land) while the
+          // reply streams or a tool chip carries the orb.
+          ListFooterComponent={
+            thinking ? (
+              <ThinkingBubble phase={thinking} since={turnStartedAt ?? undefined} />
+            ) : busy && turnStartedAt !== null ? (
+              <LiveElapsed since={turnStartedAt} style={styles.streamElapsed} />
+            ) : null
+          }
         />
       )}
 
@@ -938,201 +1013,6 @@ export default function Chat() {
   );
 }
 
-// Per-tool glyph (bundled Ionicons — no download). Keyed by the tool name the
-// agent loop reports, so "Read calendar" shows a calendar, "Set alarm" a clock,
-// and so on. Anything unmapped falls back to a generic tool icon.
-type IoniconName = ComponentProps<typeof Ionicons>['name'];
-const TOOL_ICONS: Record<string, IoniconName> = {
-  create_calendar_event: 'calendar-outline',
-  list_calendar_events: 'calendar-outline',
-  schedule_reminder: 'notifications-outline',
-  set_alarm: 'alarm-outline',
-  search_contacts: 'people-outline',
-  dial_number: 'call-outline',
-  compose_sms: 'chatbubble-ellipses-outline',
-  compose_email: 'mail-outline',
-  open_maps: 'map-outline',
-  open_url: 'open-outline',
-  web_search: 'search-outline',
-  web_fetch: 'globe-outline',
-  get_battery: 'battery-half-outline',
-  read_clipboard: 'clipboard-outline',
-  write_clipboard: 'clipboard-outline',
-  set_brightness: 'sunny-outline',
-  toggle_torch: 'flashlight-outline',
-  get_location: 'location-outline',
-  search_phone_media: 'images-outline',
-};
-
-// Tool-activity chip. Memoized on primitive props so settled chips don't
-// re-render while a later bubble streams.
-//
-// The leading glyph is the STATUS, not the tool: at chip size one icon reads
-// instantly and two compete, and by the time a chip has settled the only
-// question left is "did that work?". The tool's own glyph does the identifying
-// job earlier, on the confirmation card, where there is room for it.
-const ToolChip = memo(function ToolChip({
-  name,
-  label,
-  status,
-}: {
-  name: string;
-  label: string;
-  status: ToolStatus;
-}) {
-  const { colors } = useTheme();
-  const styles = useThemedStyles(createStyles);
-  const icon: IoniconName =
-    status === 'done'
-      ? 'checkmark-circle'
-      : status === 'error'
-        ? 'alert-circle'
-        : 'close-circle';
-  const color =
-    status === 'done'
-      ? colors.success
-      : status === 'error'
-        ? colors.danger
-        : colors.textFaint;
-  const suffix = status === 'denied' ? ' · denied' : status === 'error' ? ' · failed' : '';
-  return (
-    <View style={styles.toolChip}>
-      {status === 'running' ? (
-        // A running tool gets the same orb vocabulary as the footer row —
-        // sweeping for a read, driving for a write — at the settled chip's
-        // icon size, so the row keeps its height when the tool finishes.
-        <ChatOrb phase={{ kind: 'tool', name }} size={CHIP_ORB} />
-      ) : (
-        <Ionicons name={icon} size={17} color={color} />
-      )}
-      <Text style={styles.toolChipText} numberOfLines={2}>
-        {label}
-        {suffix}
-      </Text>
-    </View>
-  );
-});
-
-// Pending side-effecting action: Allow/Deny inline in the transcript instead of
-// a native modal. A modal for "set an alarm" reads as an error dialog and rips
-// the user out of the conversation; here the request stays in place, keeps the
-// tool's own glyph for identification, and converts into its chip once answered.
-const ConfirmCard = memo(function ConfirmCard({
-  id,
-  name,
-  label,
-  onAnswer,
-}: {
-  id: string;
-  name: string;
-  label: string;
-  onAnswer: (id: string, allow: boolean) => void;
-}) {
-  const { colors } = useTheme();
-  const styles = useThemedStyles(createStyles);
-  return (
-    <View style={styles.confirmCard}>
-      <View style={styles.confirmHead}>
-        <Ionicons name={TOOL_ICONS[name] ?? 'construct-outline'} size={18} color={colors.primary} />
-        <Text style={styles.confirmLabel}>{label}</Text>
-      </View>
-      <View style={styles.confirmActions}>
-        <Touchable
-          style={[styles.confirmBtn, styles.confirmDeny]}
-          onPress={() => onAnswer(id, false)}
-          accessibilityRole="button"
-          accessibilityLabel={`Deny: ${label}`}>
-          <Text style={styles.confirmDenyText}>Deny</Text>
-        </Touchable>
-        <Touchable
-          style={[styles.confirmBtn, styles.confirmAllow]}
-          onPress={() => onAnswer(id, true)}
-          accessibilityRole="button"
-          accessibilityLabel={`Allow: ${label}`}>
-          <Text style={styles.confirmAllowText}>Allow</Text>
-        </Touchable>
-      </View>
-    </View>
-  );
-});
-
-// A single grammar-constrained planning decision, collapsed by default. This is
-// the agent's reasoning made literal: the model's choice between calling a tool
-// and answering is exactly one JSON object, so showing it is more honest (and
-// far shorter) than free-text chain-of-thought.
-const PlanRow = memo(function PlanRow({
-  step,
-  text,
-  forced,
-}: {
-  step: number;
-  text: string;
-  forced?: boolean;
-}) {
-  const { colors } = useTheme();
-  const styles = useThemedStyles(createStyles);
-  const [open, setOpen] = useState(false);
-  // Summarize the decision so the collapsed row is still informative.
-  const decision = parseDecision(text);
-  const summary =
-    decision.kind === 'tool'
-      ? `call ${decision.name}`
-      : decision.malformed
-        ? 'unreadable decision'
-        : 'answer directly';
-  return (
-    <View style={styles.planWrap}>
-      <Touchable
-        style={styles.planRow}
-        onPress={() => setOpen((v) => !v)}
-        hitSlop={6}
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        accessibilityLabel={`Planning step ${step + 1}: ${summary}`}>
-        <Ionicons
-          name={open ? 'chevron-down' : 'chevron-forward'}
-          size={12}
-          color={colors.textFaint}
-        />
-        <Text style={styles.planText}>
-          {forced ? 'Retry · ' : `Step ${step + 1} · `}
-          {summary}
-        </Text>
-      </Touchable>
-      {open ? <Text style={styles.planJson}>{text}</Text> : null}
-    </View>
-  );
-});
-
-// User turn: text and/or an attached image. Memoized (props are primitives).
-const UserBubble = memo(function UserBubble({
-  content,
-  image,
-}: {
-  content: string;
-  image?: string;
-}) {
-  const styles = useThemedStyles(createStyles);
-  return (
-    <View style={[styles.bubble, styles.user]}>
-      {image ? <Image source={{ uri: image }} style={styles.bubbleImage} /> : null}
-      {content || !image ? <Text style={styles.userText}>{content || '…'}</Text> : null}
-    </View>
-  );
-});
-
-// Error bubble. Memoized (settled, never re-renders during later streaming).
-const ErrorBubble = memo(function ErrorBubble({ content }: { content: string }) {
-  const { colors } = useTheme();
-  const styles = useThemedStyles(createStyles);
-  return (
-    <View style={[styles.bubble, styles.assistant, styles.errorBubble]}>
-      <Ionicons name="alert-circle-outline" size={16} color={colors.danger} />
-      <Text style={styles.errorBubbleText}>{content}</Text>
-    </View>
-  );
-});
-
 // The catalog name of an abliterated build already ends in "· Uncensored", and
 // the badge beside it says the same thing while also carrying the canary
 // verification state — so drop the suffix rather than print it twice.
@@ -1169,94 +1049,6 @@ function UncensoredBadge({ id }: { id: string }) {
     </View>
   );
 }
-
-// Assistant message: hidden reasoning behind a collapsible "Thoughts" toggle
-// (visible live while streaming), final answer as markdown, optional speaker.
-// Memoized on primitive props so only the actively streaming bubble re-renders.
-// While `streaming`, the answer is plain <Text> — markdown is parsed once, when
-// the turn settles, instead of re-parsing the whole growing string per frame.
-const AssistantBubble = memo(function AssistantBubble({
-  content,
-  streaming,
-  canSpeak,
-  voiceSid,
-  onRegenerate,
-}: {
-  content: string;
-  streaming: boolean;
-  canSpeak: boolean;
-  voiceSid: number;
-  onRegenerate?: () => void;
-}) {
-  const { colors } = useTheme();
-  const styles = useThemedStyles(createStyles);
-  const markdownStyles = useThemedStyles(createMarkdownStyles);
-  const [showThoughts, setShowThoughts] = useState(false);
-  // splitThinking regex-scans and reallocates the ENTIRE reply, and this bubble
-  // re-renders on every 33 ms token flush — so an N-char answer was rescanned
-  // ~N/flush times over a turn, on the same JS thread that services the token
-  // callback. Markdown was already deferred to settle for this exact reason;
-  // this had been left running per frame.
-  const { thinking, answer } = useMemo(() => splitThinking(content), [content]);
-  const stillThinking = thinking !== null && !answer;
-
-  return (
-    <View style={[styles.bubble, styles.assistant]}>
-      {thinking ? (
-        <Touchable
-          style={styles.thoughtsToggle}
-          onPress={() => setShowThoughts((v) => !v)}
-          hitSlop={6}
-          accessibilityRole="button"
-          accessibilityState={{ expanded: showThoughts }}
-          accessibilityLabel="Model reasoning">
-          {!stillThinking ? (
-            <Ionicons
-              name={showThoughts ? 'chevron-down' : 'chevron-forward'}
-              size={13}
-              color={colors.textSecondary}
-            />
-          ) : null}
-          <Text style={styles.thoughtsLabel}>{stillThinking ? 'Thinking…' : 'Thoughts'}</Text>
-        </Touchable>
-      ) : null}
-      {thinking && (showThoughts || stillThinking) ? (
-        <Text style={styles.thoughtsText}>{thinking}</Text>
-      ) : null}
-      {answer ? (
-        streaming ? (
-          <Text style={styles.bubbleText}>{answer}</Text>
-        ) : (
-          <Markdown style={markdownStyles}>{answer}</Markdown>
-        )
-      ) : !thinking ? (
-        <Text style={styles.bubbleText}>…</Text>
-      ) : null}
-      {answer && !streaming && (canSpeak || onRegenerate) ? (
-        <View style={styles.bubbleActionsRow}>
-          {canSpeak ? (
-            <Touchable
-              onPress={() => Tts.speak(answer, voiceSid)}
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel="Read reply aloud">
-              <Ionicons name="volume-medium-outline" size={16} color={colors.textSecondary} />
-            </Touchable>
-          ) : null}
-          {onRegenerate ? (
-            <Touchable
-              onPress={onRegenerate}
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel="Regenerate reply">
-              <Ionicons name="refresh-outline" size={16} color={colors.textSecondary} />
-            </Touchable>
-          ) : null}
-        </View>
-      ) : null}
-    </View>
-  );
-});
 
 // Drop the UI-only `image` field and any reasoning before handing history back
 // to the model — replaying thoughts wastes context and confuses small models.
@@ -1312,87 +1104,11 @@ const createStyles = (colors: Colors) =>
       paddingVertical: 12,
     },
     ctaText: { color: colors.onPrimary, fontWeight: '600' },
-    listContent: { padding: 12, gap: 10 },
-    bubble: { maxWidth: '85%', borderRadius: 14, paddingHorizontal: 14, paddingVertical: 10 },
-    // Tinted, not filled. A solid primary bubble made every user turn the
-    // loudest thing on the screen and put it in direct competition with Send —
-    // but primary means "tap this to commit", and a message you already sent is
-    // not a control. primarySoft keeps the turn unmistakably yours (palette.ts
-    // sanctions it for red-family surfaces) without shouting, and the hairline
-    // keeps the edge defined now that the fill is close to the background.
-    user: {
-      alignSelf: 'flex-end',
-      backgroundColor: colors.primarySoft,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.border,
-    },
-    assistant: { alignSelf: 'flex-start', backgroundColor: colors.surface },
-    userText: { color: colors.text, fontSize: 15, lineHeight: 21 },
-    bubbleText: { color: colors.text, fontSize: 15, lineHeight: 21 },
-    // Fully rounded pill, sized between a chip and a bubble: it sits in the
-    // same column as the assistant's replies but must never be mistaken for
-    // one, so it stays borderless-light with a status glyph and no tail.
-    toolChip: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-      alignSelf: 'flex-start',
-      maxWidth: '85%',
-      backgroundColor: colors.surface,
-      borderRadius: 999,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.border,
-      paddingLeft: 12,
-      paddingRight: 16,
-      paddingVertical: 9,
-    },
-    toolChipText: { color: colors.textSecondary, fontSize: 13.5, flexShrink: 1 },
-
-    // Confirmation card: a real surface with actions, not a chip — it is the
-    // one row in the transcript that blocks the turn on the user.
-    confirmCard: {
-      alignSelf: 'flex-start',
-      maxWidth: '90%',
-      backgroundColor: colors.surface,
-      borderRadius: 16,
-      borderWidth: 1,
-      borderColor: colors.borderStrong,
-      paddingHorizontal: 14,
-      paddingVertical: 12,
-      gap: 12,
-    },
-    confirmHead: { flexDirection: 'row', alignItems: 'center', gap: 9 },
-    confirmLabel: { color: colors.text, fontSize: 14.5, lineHeight: 20, flexShrink: 1 },
-    confirmActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },
-    confirmBtn: { borderRadius: 999, paddingHorizontal: 18, paddingVertical: 9 },
-    confirmDeny: { backgroundColor: colors.surfaceSunken },
-    confirmDenyText: { color: colors.textSecondary, fontSize: 13.5, fontWeight: '600' },
-    confirmAllow: { backgroundColor: colors.primary },
-    confirmAllowText: { color: colors.onPrimary, fontSize: 13.5, fontWeight: '600' },
-
-    // Planning steps sit visually *below* every other row — no surface, faint
-    // text — because they are machinery the user opted into seeing, not part
-    // of the conversation.
-    planWrap: { alignSelf: 'flex-start', maxWidth: '90%', paddingLeft: 2 },
-    planRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-    planText: { color: colors.textFaint, fontSize: 11.5, fontWeight: '600' },
-    planJson: {
-      color: colors.textFaint,
-      fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-      fontSize: 11,
-      lineHeight: 16,
-      marginTop: 4,
-      marginLeft: 17,
-    },
-    thoughtsToggle: { flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 2 },
-    speakBtn: { alignSelf: 'flex-start', marginTop: 6, paddingVertical: 2 },
-    bubbleActionsRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 16,
-      marginTop: 8,
-      paddingVertical: 2,
-    },
+    // No `gap`: each row type carries its own top margin (MessageRows.tsx), so
+    // a user turn gets air above it while consecutive tool lines stack tight.
+    listContent: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 18 },
+    // The live counter while a reply streams, where its meta line will land.
+    streamElapsed: { marginTop: 6, marginLeft: 2 },
     emptyWrap: { alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingTop: 48 },
     onboardRows: { gap: 16, marginVertical: 10, paddingHorizontal: 8 },
     onboardRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
@@ -1428,17 +1144,6 @@ const createStyles = (colors: Colors) =>
       justifyContent: 'center',
       elevation: 3,
     },
-    errorBubble: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
-    errorBubbleText: { color: colors.danger, fontSize: 14, lineHeight: 20, flex: 1 },
-    thoughtsLabel: { color: colors.textSecondary, fontSize: 12, fontWeight: '600', marginBottom: 2 },
-    thoughtsText: {
-      color: colors.textFaint,
-      fontSize: 13,
-      lineHeight: 18,
-      fontStyle: 'italic',
-      marginBottom: 4,
-    },
-    bubbleImage: { width: 200, height: 200, borderRadius: 10, marginBottom: 6, resizeMode: 'cover' },
     voiceDismiss: { color: colors.textSecondary, fontSize: 13 },
     voiceRow: {
       flexDirection: 'row',
@@ -1451,51 +1156,3 @@ const createStyles = (colors: Colors) =>
     voiceActions: { flexDirection: 'row', alignItems: 'center', gap: 14 },
     voiceLink: { color: colors.primary, fontSize: 13, fontWeight: '600' },
   });
-
-// Markdown theme for assistant answers, matched to the bubble it sits in.
-const createMarkdownStyles = (colors: Colors) => ({
-  body: { color: colors.text, fontSize: 15, lineHeight: 21 },
-  paragraph: { marginTop: 0, marginBottom: 6 },
-  strong: { fontWeight: '700' as const },
-  heading1: { fontSize: 19, fontWeight: '700' as const, marginBottom: 4 },
-  heading2: { fontSize: 17, fontWeight: '700' as const, marginBottom: 4 },
-  heading3: { fontSize: 15, fontWeight: '700' as const, marginBottom: 4 },
-  bullet_list: { marginBottom: 6 },
-  ordered_list: { marginBottom: 6 },
-  list_item: { marginBottom: 2 },
-  code_inline: {
-    backgroundColor: colors.surfaceSunken,
-    color: colors.primaryDeep,
-    borderRadius: 4,
-    paddingHorizontal: 4,
-    fontSize: 13,
-  },
-  code_block: {
-    backgroundColor: colors.surfaceSunken,
-    color: colors.text,
-    borderColor: colors.border,
-    borderRadius: 8,
-    padding: 10,
-    fontSize: 13,
-  },
-  fence: {
-    backgroundColor: colors.surfaceSunken,
-    color: colors.text,
-    borderColor: colors.border,
-    borderRadius: 8,
-    padding: 10,
-    fontSize: 13,
-  },
-  blockquote: {
-    backgroundColor: colors.surfaceSunken,
-    borderColor: colors.primary,
-    borderLeftWidth: 3,
-    paddingHorizontal: 10,
-    marginBottom: 6,
-  },
-  link: { color: colors.primary },
-  hr: { backgroundColor: colors.border, marginVertical: 8 },
-  table: { borderColor: colors.border },
-  th: { padding: 6 },
-  td: { padding: 6 },
-});
