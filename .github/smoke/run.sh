@@ -5,6 +5,30 @@ OUT=smoke-out
 mkdir -p "$OUT"
 APP=com.whisper.app
 
+# Restart the emulator with guest-side rendering. The workflow boots it with
+# -gpu swiftshader_indirect, and on the first run (2026-12-03) the emulator
+# process died ~4 s after the app launched, with nothing in logcat: host-side
+# GL falling over on the app's Skia rendering is the likely cause. The
+# settings live here because the automation maintaining this cannot edit
+# workflow files.
+adb emu kill || true
+for _ in $(seq 1 30); do adb devices | grep -q emulator || break; sleep 2; done
+"$ANDROID_HOME/emulator/emulator" -avd test -no-window -gpu guest -memory 6144 \
+  -no-snapshot -no-boot-anim -camera-back none -camera-front none \
+  > "$OUT/emulator.txt" 2>&1 &
+adb wait-for-device
+for _ in $(seq 1 180); do
+  [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
+  sleep 2
+done
+adb shell settings put global window_animation_scale 0
+adb shell settings put global transition_animation_scale 0
+adb shell settings put global animator_duration_scale 0
+# A phone-shaped screen; the default AVD is 320x640.
+adb shell wm size 1080x2400
+adb shell wm density 420
+adb shell input keyevent 82 || true
+
 adb install -r whisper-smoke-x86_64.apk
 adb shell pm grant "$APP" android.permission.RECORD_AUDIO
 adb shell pm grant "$APP" android.permission.POST_NOTIFICATIONS || true

@@ -2,11 +2,11 @@
 # its timing line appears. Drives the release APK the way a user does.
 appId: com.whisper.app
 ---
+# clearState also wipes runtime permissions, so grant them here.
 - launchApp:
     clearState: true
-- tapOn:
-    text: "Allow"
-    optional: true
+    permissions:
+      all: allow
 - extendedWaitUntil:
     visible: "Choose a model"
     timeout: 120000

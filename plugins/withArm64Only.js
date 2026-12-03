@@ -16,6 +16,12 @@ function setGradleProperty(config) {
     );
     if (existing) existing.value = ABI;
     else props.push({ type: 'property', key: 'reactNativeArchitectures', value: ABI });
+    // Expo's default 2 GB heap ran out in :app:mergeReleaseNativeDebugMetadata
+    // on GitHub's ubuntu-26.04 runners (2026-12-03). They have 16 GB.
+    const jvm = props.find((p) => p.type === 'property' && p.key === 'org.gradle.jvmargs');
+    const args = '-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8';
+    if (jvm) jvm.value = args;
+    else props.push({ type: 'property', key: 'org.gradle.jvmargs', value: args });
     return cfg;
   });
 }
