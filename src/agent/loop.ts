@@ -22,6 +22,7 @@ import type {
 import * as Recorder from './eval/recorder';
 import { divergence, promptSize } from './eval/promptSize';
 import { buildToolGrammar, parseDecision } from './grammar';
+import { TOP_RESULT_MARK } from './parse';
 import { skipsPlanning } from './fastPath';
 import { routeTools } from './toolRouter';
 import { isSingleIntent, requestsAction } from './singleIntent';
@@ -350,6 +351,11 @@ export async function runAgent(
   const failures: string[] = []; // error text, so the answer can't invent a result
   const denials: string[] = []; // labels the user refused, so the answer can't claim them
   const outcomes = new Map<string, string>(); // signature -> what the call returned
+  // Pages web_search already read into the prompt (its auto-fetch of the top
+  // result). Llama 3.2 3B re-fetched that same URL in 5 of 5 seeds on the
+  // host: a second network round trip, a second copy of the page and one more
+  // planning step, for nothing it did not already have.
+  const pagesRead = new Set<string>();
   let ran = 0;
   let acted = false; // a tool that CHANGED something succeeded
   // Tokens of tool output already committed to `messages` this turn. Every
@@ -445,6 +451,12 @@ export async function runAgent(
       record(raw, name, 'this call has already failed twice. Tell the user it did not work.');
       return { outcome: 'exhausted' };
     }
+    const url = typeof args.url === 'string' ? args.url.trim() : '';
+    if (name === 'web_fetch' && pagesRead.has(url)) {
+      Trace.add('warn', 'suppressed web_fetch of the page the search already read', { detail: url });
+      record(raw, name, 'that page is the one the search already read for you, above. Answer from it.');
+      return { outcome: 'exhausted' };
+    }
     if (used >= MAX_CALLS_PER_TOOL) {
       Trace.add('warn', `${name} hit its per-turn call limit`, { detail: raw });
       record(raw, name, 'you have called this tool enough times. Answer with what you have.');
@@ -472,6 +484,10 @@ export async function runAgent(
       const started = Date.now();
       try {
         result = await tool.run(args);
+        if (result.includes(TOP_RESULT_MARK)) {
+          const read = /^--- (\S+) ---$/m.exec(result)?.[1];
+          if (read) pagesRead.add(read);
+        }
         ran++;
         if (tool.mutates) acted = true;
         spent.set(sig, 'settled');

@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import type { AgentMessage, Engine, GenerateResult } from '@/src/engines/types';
 import { approxTokens, clampResult, openingPrompt, runAgent, type AgentEvent } from './loop';
+import { renderSearchTurn } from './parse';
 import { agentPrefix } from './prompt';
 import * as Trace from './trace';
 import { defineTool } from './types';
@@ -340,6 +341,39 @@ describe('runAgent repeat suppression', () => {
     expect(
       seen.flatMap((s) => s.messages).find((m) => m.content.includes('this call was already made and it returned')),
     ).toBeDefined();
+  });
+
+  it('does not re-fetch the page web_search already read', async () => {
+    let fetches = 0;
+    const search = defineTool({
+      name: 'web_search',
+      description: 'search',
+      params: z.object({ query: z.string() }),
+      label: () => 'Search',
+      execute: async (a) =>
+        renderSearchTurn(a.query, { url: 'https://news.example.com/ai', text: 'Three headlines.' }, '- Other — https://o.example.com'),
+    });
+    const fetch = defineTool({
+      name: 'web_fetch',
+      description: 'fetch',
+      params: z.object({ url: z.string() }),
+      label: () => 'Fetch',
+      execute: async () => {
+        fetches++;
+        return 'page';
+      },
+    });
+    const { engine, seen } = fakeEngine([
+      '{"tool": "web_search", "arguments": {"query": "ai news"}}',
+      '{"tool": "web_fetch", "arguments": {"url": "https://news.example.com/ai"}}',
+      'Three headlines.',
+    ]);
+    await runAgent(engine, [search, fetch], [{ role: 'user', content: 'search the web for ai news' }], cb([]));
+    expect(fetches).toBe(0);
+    // Planning stops there: search, the suppressed fetch, then the answer.
+    expect(seen).toHaveLength(3);
+    expect(seen[2]!.grammar).toBe(false);
+    expect(seen[2]!.messages.some((m) => m.content.includes('the search already read for you'))).toBe(true);
   });
 
   it('ignores argument key order when deciding what counts as a repeat', async () => {
