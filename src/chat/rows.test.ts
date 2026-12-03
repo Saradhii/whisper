@@ -6,6 +6,7 @@ import {
   cancelConfirms,
   isMachinery,
   resolveConfirm,
+  stampTiming,
   toStored,
   type UiMessage,
 } from './rows';
@@ -152,5 +153,37 @@ describe('toStored', () => {
     expect(toStored(bubble('a', 'hello'))).toEqual([
       { id: 'a', role: 'assistant', content: 'hello' },
     ]);
+  });
+});
+
+describe('timestamps', () => {
+  const timing = { start: 1000, firstToken: 2500, end: 9000 };
+  const chip = (id: string): UiMessage => ({
+    ...bubble(id, ''),
+    tool: { name: 'echo', label: 'Echo', status: 'done' },
+  });
+
+  it('persists the send time and the reply timing', () => {
+    expect(toStored({ ...user('hi'), at: 42 })).toEqual([
+      { id: 'u1', role: 'user', content: 'hi', at: 42 },
+    ]);
+    expect(toStored({ ...bubble('a', 'yo'), timing })[0]!.timing).toEqual(timing);
+  });
+
+  it('stamps the last prose row of the turn, skipping chips and plan rows', () => {
+    const rows = [user('q'), bubble('a1', 'let me check'), chip('t1'), bubble('a2', 'done'), planRow('p', 1)];
+    const next = stampTiming(rows, timing);
+    expect(next[3]!.timing).toEqual(timing);
+    expect(next[1]!.timing).toBeUndefined();
+  });
+
+  it('stamps an error row when that is the reply', () => {
+    const rows = [user('q'), { ...bubble('e', 'failed'), error: true }];
+    expect(stampTiming(rows, timing)[1]!.timing).toEqual(timing);
+  });
+
+  it('never reaches back past the turn into an earlier reply', () => {
+    const rows = [bubble('old', 'earlier'), user('q'), chip('t1')];
+    expect(stampTiming(rows, timing)).toBe(rows);
   });
 });
