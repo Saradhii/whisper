@@ -11,7 +11,6 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:live": "vitest run --config vitest.live.config.ts",
-    "eval": "vitest run src/agent/eval/corpus.test.ts --reporter=verbose",
     "eval:real": "vitest run --config vitest.real.config.ts --reporter=verbose",
     "bench:prefill": "vitest run --config vitest.bench.config.ts && node scripts/prefill-bench.mjs",
     "check": "npm run typecheck && npm run lint && npm run test",
