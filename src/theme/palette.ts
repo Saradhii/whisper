@@ -21,6 +21,11 @@ export type Colors = {
   surface: string;
   /** Recessed block inside a surface: code fences, quotes. */
   surfaceSunken: string;
+  /** The user's message bubble. A plain neutral grey, deliberately NOT a
+   *  red-family tint: a sent message is not a control, and an off-hue fill
+   *  (primarySoft read as maroon on dark) made the transcript look like two
+   *  unrelated colour schemes. Assistant replies have no fill at all. */
+  bubble: string;
   border: string;
   /** Emphasized border for active/selected cards. */
   borderStrong: string;
@@ -59,15 +64,20 @@ export type Colors = {
   shadow: string;
 };
 
+// Light surfaces are neutral greys. They used to carry a pink cast (#faf4f4,
+// borders #f0e2e2) that, beside a neutral message bubble, made the composer,
+// code spans and cards look like they belonged to a different app. The brand
+// red stays on the things you tap; the page itself stays out of the way.
 export const lightColors: Colors = {
   bg: '#ffffff',
-  surface: '#faf4f4',
-  surfaceSunken: '#f4eeee',
-  border: '#f0e2e2',
+  surface: '#f7f7f8',
+  surfaceSunken: '#f0f0f2',
+  bubble: '#f0f0f2',
+  border: '#e6e5e9',
   borderStrong: '#ef524e',
   text: '#1c1622',
   textSecondary: '#726a72',
-  textFaint: '#a89ea6',
+  textFaint: '#8f8b94',
   icon: '#726a72',
 
   primary: '#e5322b',
@@ -98,6 +108,7 @@ export const darkColors: Colors = {
   bg: '#141119',
   surface: '#1e1a24',
   surfaceSunken: '#262130',
+  bubble: '#2a2830',
   border: '#2f2937',
   borderStrong: '#ff6b62',
   text: '#f4f1f6',
