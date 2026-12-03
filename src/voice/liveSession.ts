@@ -17,13 +17,14 @@
 //
 // The screen (app/live.tsx) renders `LiveState` and nothing else; all timing,
 // cancellation and recovery lives here.
-import { requestRecordingPermissionsAsync } from 'expo-audio';
+import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from 'expo-audio';
 import { AppState, type NativeEventSubscription } from 'react-native';
 
 import { splitThinking } from '@/src/chat/thinking';
 import { engineFor, type ChatMessage } from '@/src/engines';
 import * as ModelManager from '@/src/models/ModelManager';
 
+import { createBackgroundGate, type BackgroundGate } from './backgroundGate';
 import { createEndpointer, type EndpointEvent, type Endpointer } from './endpointer';
 import { openMic, MicSource, MIC_SAMPLE_RATE, type MicError, type MicSession } from './mic';
 import { createMicMonitor, type MicHealth, type MicMonitor } from './micHealth';
@@ -129,6 +130,9 @@ const INITIAL_DIAG: LiveDiag = {
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const pct = (p: number) => `${Math.round(Math.max(0, Math.min(1, p)) * 100)}%`;
 
+/** How long the app must stay in the background before live mode pauses. */
+const BACKGROUND_GRACE_MS = 1500;
+
 export class LiveSession {
   private state: LiveState = {
     phase: 'preparing',
@@ -161,6 +165,7 @@ export class LiveSession {
   private lastDiagAt = 0;
   private badTicks = 0;
   private appStateSub: NativeEventSubscription | null = null;
+  private bgGate: BackgroundGate | null = null;
   private paused = false;
 
   private history: ChatMessage[] = [];
@@ -195,10 +200,16 @@ export class LiveSession {
     this.set({ phase: 'preparing', status: 'Getting ready…', problem: null, hint: null });
 
     if (!this.appStateSub) {
-      this.appStateSub = AppState.addEventListener('change', (s) => {
-        if (s === 'background') this.pause();
-        else if (s === 'active') void this.resume();
+      // Through the gate, never directly: see backgroundGate.ts for the
+      // start → permission sheet → "background" → pause → restart loop this
+      // used to run on a real phone.
+      this.bgGate = createBackgroundGate({
+        graceMs: BACKGROUND_GRACE_MS,
+        onPause: () => this.pause(),
+        onResume: () => void this.resume(),
       });
+      const gate = this.bgGate;
+      this.appStateSub = AppState.addEventListener('change', (s) => gate.change(s));
     }
 
     const active = ModelManager.getActive();
@@ -206,7 +217,15 @@ export class LiveSession {
       return this.fail({ kind: 'no-model', message: 'Download a model first, then come back.' });
     }
 
-    const perm = await requestRecordingPermissionsAsync().catch(() => null);
+    // Check first and only ask when needed: on Android, asking — even for a
+    // permission already granted — opens the system permission activity.
+    const perm = await getRecordingPermissionsAsync()
+      .then((p) =>
+        p.granted
+          ? p
+          : this.bgGate!.shielded(() => requestRecordingPermissionsAsync()),
+      )
+      .catch(() => null);
     if (!current()) return;
     if (!perm?.granted) {
       return this.fail({
@@ -304,6 +323,8 @@ export class LiveSession {
     this.closeMic();
     this.appStateSub?.remove();
     this.appStateSub = null;
+    this.bgGate?.dispose();
+    this.bgGate = null;
     this.listeners.clear();
     // Free the voice models so a large chat model gets its RAM back; both
     // reload lazily on the next voice use.

@@ -25,7 +25,7 @@ import { buildToolGrammar, parseDecision } from './grammar';
 import { skipsPlanning } from './fastPath';
 import { routeTools } from './toolRouter';
 import { isSingleIntent, requestsAction } from './singleIntent';
-import { agentPrefix, answerNote, planInstruction, turnReference } from './prompt';
+import { agentPrefix, answerNote, chatPrefix, planInstruction, turnReference } from './prompt';
 import * as Trace from './trace';
 import { setDayClock } from './toolDefs';
 import { InvalidArguments, type AnyTool } from './types';
@@ -250,6 +250,12 @@ function tailLabel(prompt: AgentMessage[]): string {
  * no tool domain (toolRouter.ts) both skip it. Shared by openingPrompt and
  * runAgent so the speculative prefill renders exactly the turn that will run.
  */
+/** A conversational turn whose agent prefix is not cached: send it behind the
+ *  short chat prefix instead — see chatPrefix() in prompt.ts. */
+function coldChat(engine: Pick<Engine, 'prefixCached'> | undefined, tools: AnyTool[]): boolean {
+  return engine?.prefixCached?.(agentPrefix(tools)[0]!.content) === false;
+}
+
 export function planningTools(tools: AnyTool[], history: ChatMessage[]): string[] {
   const users = history.filter((m) => m.role === 'user').map((m) => m.content);
   const lastRequest = users[users.length - 1] ?? '';
@@ -265,10 +271,14 @@ export function openingPrompt(
   tools: AnyTool[],
   history: ChatMessage[],
   now: Date = new Date(),
+  engine?: Pick<Engine, 'prefixCached'>,
 ): AgentMessage[] {
   const lastRequest = [...history].reverse().find((m) => m.role === 'user')?.content ?? '';
   const prefix = [...agentPrefix(tools), ...history];
   if (planningTools(tools, history).length === 0) {
+    if (coldChat(engine, tools)) {
+      return [...chatPrefix(), ...history, answerNote({ ran: 0, acted: false, failed: [], denied: [], emptySearch: false })];
+    }
     return [
       ...prefix,
       answerNote({ ran: 0, acted: false, failed: [], denied: [], emptySearch: false }),
@@ -317,7 +327,7 @@ export async function runAgent(
   // is the one turn shape whose whole point is that it costs a single
   // generation. A turn that never plans has no decision for a clock to inform.
   const messages: AgentMessage[] = [
-    ...agentPrefix(tools),
+    ...(!plans && coldChat(engine, tools) ? chatPrefix() : agentPrefix(tools)),
     ...history,
     ...(plans ? [turnReference(now, lastRequest)] : []),
   ];

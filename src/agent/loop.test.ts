@@ -863,3 +863,42 @@ describe('openingPrompt — what the composer prefills while the user types', ()
     expect(seen[0]!.messages).toEqual(openingPrompt([echoTool], history, now));
   });
 });
+
+describe('cold agent prefix (first message after a model load)', () => {
+  const echo = echoTool;
+  const cb = { onEvent: () => {}, confirm: async () => true };
+  const SHORT = /^You are Whisper, a friendly/;
+
+  it('answers a greeting behind the short chat prefix while the agent prefix is cold', async () => {
+    const { engine, seen } = fakeEngine(['Hey!']);
+    engine.prefixCached = () => false;
+    await runAgent(engine, [echo], [{ role: 'user', content: 'Hi' }], cb);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.messages[0]!.content).toMatch(SHORT);
+    expect(seen[0]!.messages[0]!.content.length).toBeLessThan(400);
+  });
+
+  it('shares the agent prefix once it is cached, so the cache is not split', async () => {
+    const { engine, seen } = fakeEngine(['Hey!']);
+    engine.prefixCached = (sys) => sys === agentPrefix([echo])[0]!.content;
+    await runAgent(engine, [echo], [{ role: 'user', content: 'Hi' }], cb);
+    expect(seen[0]!.messages[0]).toEqual(agentPrefix([echo])[0]);
+  });
+
+  it('always plans behind the full agent prefix, cold or not', async () => {
+    const { engine, seen } = fakeEngine(['{"respond": true}', 'ok']);
+    engine.prefixCached = () => false;
+    await runAgent(engine, [echo], [{ role: 'user', content: 'echo yo' }], cb);
+    expect(seen[0]!.grammar).toBe(true);
+    expect(seen[0]!.messages[0]).toEqual(agentPrefix([echo])[0]);
+  });
+
+  it('renders the same cold opening prompt the turn will send', async () => {
+    const { engine, seen } = fakeEngine(['Hey!']);
+    engine.prefixCached = () => false;
+    const history = [{ role: 'user' as const, content: 'Hi' }];
+    const opening = openingPrompt([echo], history, new Date(), engine);
+    await runAgent(engine, [echo], history, cb);
+    expect(seen[0]!.messages).toEqual(opening);
+  });
+});

@@ -505,7 +505,7 @@ export default function Chat() {
         ).catch(() => null);
         if (!history || cancelled || turnRef.current !== turnAtDraft) return;
         await engine.prewarm?.(
-          openingPrompt(TOOLS, [...history, { role: 'user', content: draft }], new Date()),
+          openingPrompt(TOOLS, [...history, { role: 'user', content: draft }], new Date(), engine),
         );
       })();
     }, DRAFT_IDLE_MS);
@@ -658,6 +658,24 @@ export default function Chat() {
         setBusy(false);
         setThinking(null);
         setTurnStartedAt(null);
+        // A conversational turn taken before the agent prefix was warm ran
+        // behind the short chat prefix (chatPrefix in prompt.ts), so the
+        // prefix is still cold. Warm it now, in the background, so the next
+        // tool request does not pay ~2000 tokens of prefill. A new turn
+        // cancels this like any other prewarm.
+        if (active.tools && engine.prefixCached?.(agentPrefix(TOOLS)[0]!.content) === false) {
+          const turnAtWarm = turnRef.current;
+          void (async () => {
+            const h = await budgetedHistory(
+              engine,
+              active.nCtx,
+              ChatStore.getCurrentMessages().map((m) => ({ ...m })),
+              true,
+            ).catch(() => null);
+            if (!h || turnRef.current !== turnAtWarm) return;
+            await engine.prewarm?.([...agentPrefix(TOOLS), ...h]);
+          })();
+        }
       }
     }
   };

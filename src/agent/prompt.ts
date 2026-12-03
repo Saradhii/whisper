@@ -333,6 +333,31 @@ export function systemPrompt(tools: AnyTool[]): string {
  * measured BEFORE the date table moved in — re-measure with promptSize.ts
  * rather than trusting a number in a comment, this one included.
  */
+/**
+ * The short system message for a conversational turn taken while the agent
+ * prefix is NOT in the KV cache yet (see Engine.prefixCached and runAgent).
+ *
+ * OBSERVED 2026-12-03, Llama 3.2 3B on a real phone: the first "Hi" after a
+ * model download waited 31 s for its first word. A greeting needs no tools, but
+ * it was sent behind systemPrompt() — 1965 tokens of catalog, rules and
+ * examples at ~63 tok/s, none of it cached yet. This is 86 tokens. Once the
+ * agent prefix has been warmed (prewarm, checkpoint restore, or any tool turn)
+ * conversational turns go back to sharing it, so the cache is not split.
+ */
+export function chatPrefix(): AgentMessage[] {
+  return [
+    {
+      role: 'system',
+      content:
+        `You are Whisper, a friendly, helpful assistant running fully on the user's phone. ` +
+        (modelName
+          ? `Under the hood you are the ${modelName} model, running locally with no cloud; if asked which model you are, say "I'm ${modelName}, running on your phone." `
+          : '') +
+        `Keep replies short and natural, like a text message, unless asked for detail.`,
+    },
+  ];
+}
+
 export function agentPrefix(tools: AnyTool[]): AgentMessage[] {
   return [{ role: 'system', content: systemPrompt(tools) }];
 }
