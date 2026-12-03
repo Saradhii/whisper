@@ -32,11 +32,49 @@ adb shell input keyevent 82 || true
 adb install -r whisper-smoke-x86_64.apk
 adb shell pm grant "$APP" android.permission.RECORD_AUDIO
 adb shell pm grant "$APP" android.permission.POST_NOTIFICATIONS || true
+# On the second run (2026-12-03) Android relaunched the activity ~15 s after
+# the first launch, while the install's package broadcasts were still being
+# delivered on a just-booted emulator. Let them land first.
+sleep 60
+# Root, to watch the app's private files (google_apis images allow it).
+adb root >/dev/null 2>&1 || true
+sleep 3
+adb wait-for-device
 adb logcat -c
 adb logcat -v time > "$OUT/logcat.txt" 2>&1 &
 
+shot() { adb exec-out screencap -p > "$OUT/$1.png" 2>/dev/null || true; }
+
 status=0
-maestro test .github/smoke/chat.yaml --test-output-dir "$OUT/chat" || status=$?
+maestro test .github/smoke/download.yaml --test-output-dir "$OUT/download" || status=$?
+
+# Wait for the model file, logging its size every 30 s. Fails fast if no
+# bytes arrive for 5 minutes, instead of waiting out the whole budget.
+MODEL=/data/data/$APP/files/models/llama-3.2-3b-q4km.gguf
+size_of() { adb shell "stat -c %s $1 2>/dev/null" | tr -d '\r'; }
+dl_start=$(date +%s); last=-1; last_change=$dl_start; dl_result=timeout
+while [ "$status" -eq 0 ]; do
+  now=$(date +%s)
+  if [ -n "$(size_of "$MODEL")" ]; then dl_result=done; break; fi
+  part=$(size_of "$MODEL.part"); part=${part:-0}
+  echo "download t=$((now - dl_start))s part=$part" | tee -a "$OUT/download.txt"
+  if [ "$part" != "$last" ]; then last=$part; last_change=$now; fi
+  if [ $((now - last_change)) -ge 300 ]; then dl_result=stalled; break; fi
+  if [ $((now - dl_start)) -ge 2400 ]; then break; fi
+  [ $(( (now - dl_start) % 300 )) -lt 30 ] && shot "download-$((now - dl_start))s"
+  sleep 30
+done
+dl_secs=$(( $(date +%s) - dl_start ))
+echo "download result: $dl_result after ${dl_secs}s" | tee -a "$OUT/download.txt"
+adb shell "ls -la /data/data/$APP/files/models/ /data/data/$APP/files/" > "$OUT/files.txt" 2>&1 || true
+shot after-download
+if [ "$status" -eq 0 ] && [ "$dl_result" != done ]; then status=1; fi
+# Let the app persist "installed" and make the model active.
+[ "$status" -eq 0 ] && sleep 15
+
+if [ "$status" -eq 0 ]; then
+  maestro test .github/smoke/chat.yaml --test-output-dir "$OUT/chat" || status=$?
+fi
 
 # The reply's timing line ("1:04 PM · 12s · first word 3.1s"), for the summary.
 adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
@@ -44,6 +82,7 @@ adb pull /sdcard/ui.xml "$OUT/chat-ui.xml" >/dev/null 2>&1 || true
 timing=$(grep -o 'text="[^"]*first word[^"]*"' "$OUT/chat-ui.xml" 2>/dev/null | head -1 || true)
 {
   echo "### Emulator smoke test"
+  echo "- Model download: ${dl_result:-not reached} after ${dl_secs:-?}s"
   echo "- First reply timing (x86_64 emulator, NOT a phone measurement): ${timing:-not found}"
 } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 

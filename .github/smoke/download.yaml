@@ -1,0 +1,22 @@
+# Fresh install -> pick the suggested model -> start its download. The wait for
+# the download itself happens in run.sh, which watches the file grow on disk:
+# a UI wait cannot tell "slow" from "stopped" from "the picker went away".
+appId: com.whisper.app
+---
+# No clearState: the APK was installed seconds ago, and `pm clear` right before
+# launch is one more package change for Android to relaunch the activity over.
+- launchApp
+- extendedWaitUntil:
+    visible: "Choose a model"
+    timeout: 120000
+- takeScreenshot: 01-first-run
+- tapOn: "Choose a model"
+- scrollUntilVisible:
+    element: "Download Llama 3.2 3B Instruct"
+    timeout: 30000
+- tapOn: "Download Llama 3.2 3B Instruct"
+- extendedWaitUntil:
+    visible: "__never_present__"
+    timeout: 5000
+    optional: true
+- takeScreenshot: 02-download-started

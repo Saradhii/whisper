@@ -12,7 +12,7 @@ appId: com.whisper.app
 - extendedWaitUntil:
     visible: "(Listening…|Live conversation stopped)"
     timeout: 900000
-- takeScreenshot: 04-live-settled
+- takeScreenshot: 05-live-settled
 # Hold for 20 s, then check nothing has bounced back.
 - extendedWaitUntil:
     visible: "__never_present__"
@@ -20,4 +20,4 @@ appId: com.whisper.app
     optional: true
 - assertNotVisible: "Paused"
 - assertNotVisible: "Getting ready…"
-- takeScreenshot: 05-live-after-20s
+- takeScreenshot: 06-live-after-20s
