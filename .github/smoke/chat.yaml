@@ -1,5 +1,11 @@
 # The model is on disk (run.sh waited for it). Back to the chat, send "Hi",
-# and wait for a reply with its timing line.
+# then "What up", each after the previous reply has finished.
+#
+# Timed the SAME way on every version of the app, so a baseline build and a
+# current build are comparable: from send to the moment the composer's button
+# stops reading "Stop generating" (the reply is complete). Older builds have
+# no "first word" line, so that cannot be the yardstick. run.sh computes the
+# durations from the timestamps it puts on these steps.
 appId: com.whisper.app
 ---
 # stopApp: false keeps the running process, as a user switching back would.
@@ -18,17 +24,21 @@ appId: com.whisper.app
 - inputText: "Hi"
 - tapOn: "Send message"
 - extendedWaitUntil:
-    visible: ".*first word.*"
-    timeout: 600000
+    visible: "Stop generating"
+    timeout: 15000
+    optional: true
+- extendedWaitUntil:
+    notVisible: "Stop generating"
+    timeout: 900000
 - takeScreenshot: 04-first-reply
-# A second message right after the first reply: the background warm-up that
-# starts once a reply lands must get out of its way.
 - tapOn: "Ask anything…"
 - inputText: "What up"
 - tapOn: "Send message"
 - extendedWaitUntil:
-    visible:
-      text: ".*first word.*"
-      index: 1
-    timeout: 600000
+    visible: "Stop generating"
+    timeout: 15000
+    optional: true
+- extendedWaitUntil:
+    notVisible: "Stop generating"
+    timeout: 900000
 - takeScreenshot: 04b-second-reply

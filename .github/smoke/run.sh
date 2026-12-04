@@ -75,17 +75,29 @@ if [ "$status" -eq 0 ] && [ "$dl_result" != done ]; then status=1; fi
 [ "$status" -eq 0 ] && sleep 15
 
 if [ "$status" -eq 0 ]; then
-  maestro test .github/smoke/chat.yaml --test-output-dir "$OUT/chat" || status=$?
+  # Every output line stamped with the wall clock, for the reply timings.
+  maestro test .github/smoke/chat.yaml --test-output-dir "$OUT/chat" 2>&1 |
+    while IFS= read -r line; do printf '%s %s\n' "$(date +%s.%N)" "$line"; done |
+    tee "$OUT/chat-steps.txt" || status=$?
 fi
 
 # The reply's timing line ("1:04 PM · 12s · first word 3.1s"), for the summary.
 adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
 adb pull /sdcard/ui.xml "$OUT/chat-ui.xml" >/dev/null 2>&1 || true
 timing=$(grep -o 'text="[^"]*first word[^"]*"' "$OUT/chat-ui.xml" 2>/dev/null | sed 's/^text=//' | paste -sd ';' - || true)
+# Send -> reply complete, measured identically on every app version. The clock
+# starts when the text is in (the send tap follows at once; the tap's own
+# COMPLETED line waits for the screen to settle and would start it late) and
+# stops when "Stop generating" is gone.
+replies=$(awk '/Input text/ && /COMPLETED/ {t0=$1}
+  /"Stop generating" is not visible/ && /COMPLETED/ && t0 {printf "%s%.1fs", sep, $1-t0; sep="; "; t0=0}' \
+  "$OUT/chat-steps.txt" 2>/dev/null || true)
+echo "send -> reply complete: ${replies:-not measured}" | tee "$OUT/replies.txt"
 {
   echo "### Emulator smoke test"
   echo "- Model download: ${dl_result:-not reached} after ${dl_secs:-?}s"
-  echo "- Reply timings, "Hi" then "What up" (x86_64 emulator, NOT a phone measurement): ${timing:-not found}"
+  echo "- Send -> reply complete, \"Hi\" then \"What up\" (x86_64 emulator, NOT a phone measurement): ${replies:-not measured}"
+  echo "- The app's own timing lines, if this build has them: ${timing:-none}"
 } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 if [ "$status" -eq 0 ]; then
