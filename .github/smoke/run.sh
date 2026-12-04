@@ -55,7 +55,10 @@ status=0
 # chat.yaml's wait for the composer covers that copy, the model load and the
 # one-time prefix prefill.
 bundled=0
-if unzip -l whisper-smoke-x86_64.apk 2>/dev/null | grep -q 'assets/models/.*\.gguf'; then bundled=1; fi
+# Not `grep -q`: it exits at the first match, unzip dies of SIGPIPE, and under
+# pipefail the pipeline then counts as FAILED (run 47339797224 took the
+# download path on a bundled APK for exactly this).
+if unzip -l whisper-smoke-x86_64.apk 2>/dev/null | grep 'assets/models/.*\.gguf' >/dev/null; then bundled=1; fi
 if [ "$bundled" = 1 ]; then
   dl_result="none needed (model bundled in the APK)"; dl_secs=0
   echo "download result: $dl_result" | tee "$OUT/download.txt"
