@@ -50,6 +50,16 @@ adb logcat -v time > "$OUT/logcat.txt" 2>&1 &
 shot() { adb exec-out screencap -p > "$OUT/$1.png" 2>/dev/null || true; }
 
 status=0
+# A build with the model inside the APK (plugins/withBundledModel.js) has no
+# download to drive: the app copies the model out on first launch, and
+# chat.yaml's wait for the composer covers that copy, the model load and the
+# one-time prefix prefill.
+bundled=0
+if unzip -l whisper-smoke-x86_64.apk 2>/dev/null | grep -q 'assets/models/.*\.gguf'; then bundled=1; fi
+if [ "$bundled" = 1 ]; then
+  dl_result="none needed (model bundled in the APK)"; dl_secs=0
+  echo "download result: $dl_result" | tee "$OUT/download.txt"
+else
 maestro test .github/smoke/download.yaml --test-output-dir "$OUT/download" || status=$?
 
 # Wait for the model file, logging its size every 30 s. Fails fast if no
@@ -77,6 +87,7 @@ shot after-download
 if [ "$status" -eq 0 ] && [ "$dl_result" != done ]; then status=1; fi
 # Let the app persist "installed" and make the model active.
 [ "$status" -eq 0 ] && sleep 15
+fi
 
 if [ "$status" -eq 0 ]; then
   # Every output line stamped with the wall clock, for the reply timings.

@@ -728,7 +728,9 @@ export default function Chat() {
           <View style={styles.statusRow}>
             <Text style={styles.subtitle} numberOfLines={1}>
               {!active
-                ? 'no model installed'
+                ? ModelManager.isBundling()
+                  ? 'setting up…'
+                  : 'no model installed'
                 : loadError
                   ? 'load failed'
                   : ready
@@ -755,7 +757,12 @@ export default function Chat() {
 
       <DrawerMenu open={drawerOpen} onClose={closeDrawer} onBeforeSwitch={abortTurn} />
 
-      {!active ? (
+      {!active && ModelManager.isBundling() ? (
+        <View style={styles.center}>
+          <ActivityIndicator />
+          <Text style={styles.hint}>Setting up the built-in model (first launch only)…</Text>
+        </View>
+      ) : !active ? (
         <View style={styles.center}>
           <Text style={styles.emptyTitle}>Your private AI assistant</Text>
           <View style={styles.onboardRows}>

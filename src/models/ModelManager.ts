@@ -3,9 +3,11 @@
 // models. Persists its state to a small JSON file; screens subscribe for
 // changes via useSyncExternalStore.
 import * as FileSystem from 'expo-file-system/legacy';
+import { copyFileAssets, existsAssets, moveFile } from '@dr.pogodin/react-native-fs';
 import { Platform } from 'react-native';
 import { z } from 'zod';
 
+import { BUNDLED_MODEL_ID, bundledAssetPath } from './bundled';
 import { CATALOG, formatBytes, type ModelSpec } from './catalog';
 import type { ModelFiles } from '@/src/engines/types';
 
@@ -44,6 +46,8 @@ const PersistedSchema = z.object({
   // Model ids with an interrupted/paused download whose .part files should be
   // kept and resumed rather than deleted on startup.
   paused: z.array(z.string()).catch([]),
+  // The user deleted the built-in model: never copy it back out of the APK.
+  bundleRemoved: z.boolean().catch(false),
 });
 
 const MODELS_DIR = FileSystem.documentDirectory + 'models/';
@@ -73,9 +77,16 @@ type PersistedState = {
   custom: ModelSpec[];
   verified: Record<string, 'pass' | 'fail'>;
   paused: string[];
+  bundleRemoved: boolean;
 };
 
-let state: PersistedState = { activeId: null, custom: [], verified: {}, paused: [] };
+let state: PersistedState = {
+  activeId: null,
+  custom: [],
+  verified: {},
+  paused: [],
+  bundleRemoved: false,
+};
 // Models whose canary is running this session (not persisted).
 const verifying = new Set<string>();
 const statuses = new Map<string, ModelStatus>();
@@ -188,8 +199,67 @@ export function init(): Promise<void> {
 
     await refreshStatuses();
     emit();
+    void installBundled();
   })();
   return initPromise;
+}
+
+/**
+ * Copy the built-in model out of the APK into the models dir. False when this
+ * build has no such asset (or `spec` is not the built-in model); throws if the
+ * copy itself fails.
+ */
+async function copyBundled(spec: ModelSpec): Promise<boolean> {
+  const file = spec.files[0];
+  if (Platform.OS !== 'android' || spec.id !== BUNDLED_MODEL_ID || !file || spec.files.length !== 1) {
+    return false;
+  }
+  const asset = bundledAssetPath(file.filename);
+  if (!(await existsAssets(asset).catch(() => false))) return false;
+  const dest = (MODELS_DIR + file.filename).replace('file://', '');
+  // Via .part so a copy cut short by a kill is never taken for a model.
+  await FileSystem.deleteAsync(MODELS_DIR + file.filename + '.part', { idempotent: true });
+  await copyFileAssets(asset, dest + '.part');
+  await moveFile(dest + '.part', dest);
+  return true;
+}
+
+let bundling = false;
+/** True while the built-in model is being copied out of the APK. */
+export function isBundling(): boolean {
+  return bundling;
+}
+
+/**
+ * First launch: copy the model shipped in the APK (bundled.ts) into the models
+ * dir and make it active, so a fresh install chats with no download. Runs in
+ * the background; the home screen shows "Setting up" while `isBundling()`.
+ * A no-op once installed, while another model is active, after the user
+ * deleted it, or in a build without the asset (WHISPER_BUNDLE_MODEL=0).
+ */
+async function installBundled(): Promise<void> {
+  if (Platform.OS !== 'android' || state.bundleRemoved) return;
+  const spec = getModel(BUNDLED_MODEL_ID);
+  const file = spec?.files.find((f) => f.key === 'model');
+  if (!spec || !file || spec.files.length !== 1) return;
+  if (getStatus(spec.id).installed) return;
+  // Someone already chatting with another model keeps it, and is not handed
+  // another 1 GB copy they did not ask for.
+  if (getActive()) return;
+  if (!(await existsAssets(bundledAssetPath(file.filename)).catch(() => false))) return;
+  bundling = true;
+  emit();
+  try {
+    await copyBundled(spec);
+    await refreshStatuses();
+    state.activeId = spec.id;
+    await persist();
+  } catch {
+    // Out of space, most likely. The model list still offers the download.
+  } finally {
+    bundling = false;
+    emit();
+  }
 }
 
 async function persist(): Promise<void> {
@@ -505,7 +575,12 @@ export async function download(spec: ModelSpec): Promise<void> {
     // A dropped connection is retried, resuming from the bytes on disk, before
     // the failure reaches the user. The row keeps showing progress meanwhile,
     // with "Connection dropped — retrying" in place of the speed.
-    for (let attempt = 0; ; attempt++) {
+    // The built-in model is already inside this APK (bundled.ts): picking it
+    // from the list copies it out instead of downloading it again.
+    const copied = await copyBundled(spec);
+    if (!live()) return;
+    if (copied) state.bundleRemoved = false;
+    for (let attempt = 0; !copied; attempt++) {
       try {
         if (!(await fetchAll())) return;
         break;
@@ -620,6 +695,7 @@ export async function remove(spec: ModelSpec): Promise<void> {
     bytesTotal: 0,
   });
   if (state.activeId === spec.id) state.activeId = null;
+  if (spec.id === BUNDLED_MODEL_ID) state.bundleRemoved = true;
   if (spec.custom) state.custom = state.custom.filter((m) => m.id !== spec.id);
   await persist();
   emit();
