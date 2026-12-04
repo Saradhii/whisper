@@ -21,3 +21,14 @@ appId: com.whisper.app
     visible: ".*first word.*"
     timeout: 600000
 - takeScreenshot: 04-first-reply
+# A second message right after the first reply: the background warm-up that
+# starts once a reply lands must get out of its way.
+- tapOn: "Ask anything…"
+- inputText: "What up"
+- tapOn: "Send message"
+- extendedWaitUntil:
+    visible:
+      text: ".*first word.*"
+      index: 1
+    timeout: 600000
+- takeScreenshot: 04b-second-reply

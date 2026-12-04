@@ -39,8 +39,12 @@ let loadedFiles: ModelFiles | null = null;
 // which the lifecycle guard treats the same as resident.
 let loading = 0;
 let prewarming = false;
-// Set by a real turn so a prewarm that is still QUEUED does not start at all.
-let prewarmAbort = false;
+// Bumped by every cancelPrewarm(). A prewarm remembers the epoch it was asked
+// for in and is void once it moves on, so a cancel kills EVERY prewarm queued
+// before it. (It used to be a boolean that the next prewarm() call reset to
+// false, which silently revived prewarms a real turn had already cancelled:
+// on the test AVD a first "Hi" waited 66 s behind them.)
+let prewarmEpoch = 0;
 
 // Set while suspended: the model to restore on the next generate()/resume().
 let suspendedSpec: ModelSpec | null = null;
@@ -589,7 +593,7 @@ async function doGenerate(
 
 /** Tell speculative work to get out of a real turn's way. */
 function cancelPrewarm(): void {
-  prewarmAbort = true;
+  prewarmEpoch++;
   // Prefill is interruptible at n_batch granularity (see initContext), so this
   // costs the turn at most one batch of somebody else's work — and the tokens
   // the prewarm did evaluate stay in the cache for the turn to reuse.
@@ -640,9 +644,10 @@ export const LlamaEngine: Engine = {
   },
 
   prewarm(messages) {
-    prewarmAbort = false;
+    const epoch = prewarmEpoch;
+    const cancelled = () => epoch !== prewarmEpoch;
     return enqueue(async () => {
-      if (!context || prewarmAbort) return; // nothing loaded, or a turn is waiting
+      if (!context || cancelled()) return; // nothing loaded, or a turn cancelled it
       prewarming = true;
       try {
         // n_predict 0 — "evaluate the prompt, generate nothing". Not just a
@@ -669,12 +674,12 @@ export const LlamaEngine: Engine = {
         });
         if ((res.timings?.prompt_n ?? 1) > 0) kvDirty = true;
         // Only a prewarm that ran to the end has the whole prefix cached.
-        if (!prewarmAbort) cachedSystem = systemOf(messages);
+        if (!cancelled()) cachedSystem = systemOf(messages);
         // First run on this install/model/build: there is no checkpoint yet,
         // so write one now rather than waiting for the app to be backgrounded
         // — otherwise a user who force-quits pays this whole warm-up again.
         // Later prewarms leave the write to lifecycle.ts.
-        if (!prewarmAbort && contextSig) {
+        if (!cancelled() && contextSig) {
           const stamp = await FileSystem.readAsStringAsync(SESSION_META_PATH).catch(() => null);
           if (stamp !== contextSig) await doCheckpoint();
         }

@@ -81,11 +81,11 @@ fi
 # The reply's timing line ("1:04 PM · 12s · first word 3.1s"), for the summary.
 adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
 adb pull /sdcard/ui.xml "$OUT/chat-ui.xml" >/dev/null 2>&1 || true
-timing=$(grep -o 'text="[^"]*first word[^"]*"' "$OUT/chat-ui.xml" 2>/dev/null | head -1 || true)
+timing=$(grep -o 'text="[^"]*first word[^"]*"' "$OUT/chat-ui.xml" 2>/dev/null | sed 's/^text=//' | paste -sd ';' - || true)
 {
   echo "### Emulator smoke test"
   echo "- Model download: ${dl_result:-not reached} after ${dl_secs:-?}s"
-  echo "- First reply timing (x86_64 emulator, NOT a phone measurement): ${timing:-not found}"
+  echo "- Reply timings, "Hi" then "What up" (x86_64 emulator, NOT a phone measurement): ${timing:-not found}"
 } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 
 if [ "$status" -eq 0 ]; then
