@@ -19,6 +19,7 @@
 // full corpus in Node with no device and no weights.
 import { runAgent, type AgentEvent } from '@/src/agent/loop';
 import { parseDecision } from '@/src/agent/grammar';
+import { looksLikeDecision } from '@/src/agent/parse';
 import { isoDate, resolveDayWord } from '@/src/agent/toolDefs';
 import type { AnyTool } from '@/src/agent/types';
 import type { ChatMessage } from '@/src/engines/types';
@@ -359,6 +360,14 @@ function scoreTurn(
  */
 function scoreAnswer(expect: ExpectedAnswer, answer: string): string[] {
   const failures: string[] = [];
+  // Checked on EVERY turn, whatever the scenario declares: the user reads this
+  // text. A build shipped (f3a9b6e, 2026-12-04) whose every chat reply was the
+  // planner's {"respond": true}; scenarios with no mustContain (greetings,
+  // thanks) passed it, because nothing asked whether the answer was words.
+  if (!answer.trim()) failures.push('answer is empty');
+  else if (looksLikeDecision(answer)) {
+    failures.push(`answer is a planner decision, not words: ${quote(answer)}`);
+  }
   const hit = (needle: string) =>
     expect.regex
       ? new RegExp(needle, 'i').test(answer)

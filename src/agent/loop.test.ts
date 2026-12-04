@@ -323,7 +323,8 @@ describe('runAgent (grammar-constrained)', () => {
 // place the call at all.
 describe('runAgent repeat suppression', () => {
   it('runs an identical call once, however often the planner asks', async () => {
-    const { engine, seen } = fakeEngine(['{"tool": "echo", "arguments": {"text": "yo"}}']);
+    const call = '{"tool": "echo", "arguments": {"text": "yo"}}';
+    const { engine, seen } = fakeEngine([call, call, 'Echoed yo.']);
     const events: AgentEvent[] = [];
     await runAgent(engine, [echoTool], [{ role: 'user', content: 'echo yo' }], cb(events));
 
@@ -597,16 +598,35 @@ describe('runAgent answering', () => {
     expect(events.some((e) => e.type === 'tool')).toBe(false);
   });
 
-  it('ends a plain chat turn on the user\'s own words, so the reply extends the KV cache', async () => {
-    // A trailing note after the user's message cost ~80 tokens per chat turn
-    // AND broke the next turn's cache hit (the note sat between the message
-    // and the reply). The no-promise rule lives in the cached system prompt.
+  it('ends a plain chat turn with the short "reply in plain words" note', async () => {
+    // Without a last word asking for words, Llama 3.2 3B answered chat with the
+    // planner's {"respond": true} (build f3a9b6e, real phone).
     const { engine, seen } = fakeEngine(['Hello!']);
     await runAgent(engine, [echoTool], [{ role: 'user', content: 'hello' }], cb([]));
     const answerTurn = finalTurn(seen)[0]!;
-    const last = answerTurn.messages[answerTurn.messages.length - 1]!;
-    expect(last).toEqual({ role: 'user', content: 'hello' });
-    expect(answerTurn.messages[0]!.content).toMatch(/Promising to do something does NOT do it/);
+    const last = answerTurn.messages[answerTurn.messages.length - 1]!.content;
+    expect(last).toMatch(/plain words/);
+    expect(last).toMatch(/do not claim/);
+    expect(last.length).toBeLessThan(120); // re-evaluated every chat turn
+  });
+
+  it('never shows planner JSON as the reply: holds it back and asks again with the full note', async () => {
+    const { engine, seen } = fakeEngine(['{"respond": true}', 'Hi there!']);
+    const events: AgentEvent[] = [];
+    await runAgent(engine, [echoTool], [{ role: 'user', content: 'hello' }], cb(events));
+    const shown = events.flatMap((e) => (e.type === 'token' ? [e.token] : [])).join('');
+    expect(shown).toBe('Hi there!');
+    expect(seen).toHaveLength(2);
+    expect(seen[1]!.messages[seen[1]!.messages.length - 1]!.content).toMatch(/Just reply to what I said/);
+  });
+
+  it('a model that keeps answering in JSON gets the apology, never the JSON', async () => {
+    const { engine } = fakeEngine(['{"respond": true}']);
+    const events: AgentEvent[] = [];
+    await runAgent(engine, [echoTool], [{ role: 'user', content: 'hello' }], cb(events));
+    const shown = events.flatMap((e) => (e.type === 'token' ? [e.token] : [])).join('');
+    expect(shown).not.toMatch(/respond/);
+    expect(shown).toMatch(/Sorry/);
   });
 
   it('asks for a past-tense summary when tools did run', async () => {

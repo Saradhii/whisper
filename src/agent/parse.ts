@@ -146,3 +146,12 @@ export function formatOtherResults(results: SearchResult[], skipUrl?: string): s
     .map((r) => `- ${cap(r.title, 80)} — ${cap(r.url, 160)}`)
     .join('\n');
 }
+
+/**
+ * True when text is a planner decision ({"respond": true} / {"tool": …})
+ * rather than a reply. The answer phase must never show one to the user; see
+ * the retry in loop.ts and eval/real/chat.real.test.ts.
+ */
+export function looksLikeDecision(text: string): boolean {
+  return /^\s*\{\s*"(?:respond|tool)"\s*:/.test(text);
+}

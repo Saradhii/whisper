@@ -702,6 +702,19 @@ export type TurnOutcome = {
   emptySearch?: boolean;
 };
 
+/**
+ * The last word of a plain chat turn: the short form of answerNote's no-tool
+ * branch. Required — the system prompt tells the model to answer planning
+ * turns with JSON, and without this line Llama 3.2 3B answered chat with
+ * {"respond": true}. Kept short because it is re-evaluated on every chat turn.
+ */
+export function chatNote(): AgentMessage {
+  return {
+    role: 'user',
+    content: 'Reply to me in plain words, briefly. You did nothing on the phone this turn, so do not claim you did.',
+  };
+}
+
 export function answerNote(o: TurnOutcome): AgentMessage {
   // "Address me as you" is not politeness: a scheduled reminder came back as
   // "I reminded the user to call the plumber at 9 PM" — third person, and the

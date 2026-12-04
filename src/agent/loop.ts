@@ -16,17 +16,18 @@ import type {
   AgentMessage,
   ChatMessage,
   Engine,
+  GenerateResult,
   GenerateTimings,
 } from '@/src/engines/types';
 
 import * as Recorder from './eval/recorder';
 import { divergence, promptSize } from './eval/promptSize';
 import { buildToolGrammar, parseDecision } from './grammar';
-import { TOP_RESULT_MARK } from './parse';
+import { looksLikeDecision, TOP_RESULT_MARK } from './parse';
 import { skipsPlanning } from './fastPath';
 import { routeTools } from './toolRouter';
 import { isSingleIntent, requestsAction } from './singleIntent';
-import { agentPrefix, answerNote, chatPrefix, planInstruction, turnReference } from './prompt';
+import { agentPrefix, answerNote, chatNote, chatPrefix, planInstruction, turnReference } from './prompt';
 import * as Trace from './trace';
 import { setDayClock } from './toolDefs';
 import { InvalidArguments, type AnyTool } from './types';
@@ -278,9 +279,9 @@ export function openingPrompt(
   const prefix = [...agentPrefix(tools), ...history];
   if (planningTools(tools, history).length === 0) {
     if (coldChat(engine, tools)) {
-      return [...chatPrefix(), ...history];
+      return [...chatPrefix(), ...history, chatNote()];
     }
-    return prefix;
+    return [...prefix, chatNote()];
   }
   return [...prefix, turnReference(now, lastRequest), planInstruction([])];
 }
@@ -636,17 +637,14 @@ export async function runAgent(
   // and those get evaluated here instead. That is not waste — they are new
   // either way — but it is why a cache log can show the answer phase diverging
   // early and it does not mean a prefix was thrown away.
-  // A plain chat turn (never planned, nothing ran) gets NO trailing note.
-  // The note is ~80 tokens, re-evaluated on every turn, and because it sits
-  // between the user's message and the reply it also breaks the KV cache for
-  // the NEXT turn: the cached [..., user, note, reply] no longer matches the
-  // rendered [..., user, reply, next user], so the previous reply is evaluated
-  // again too. Without it a chat turn evaluates only the new message (~20
-  // tokens instead of ~90). The note's only job on this path — "do not claim
-  // you did anything" — is already a rule in the system prompt, and the
-  // router only skips planning for requests that name no tool domain.
+  // A plain chat turn (never planned, nothing ran) gets the SHORT note: ~20
+  // tokens where the full one is ~80, re-evaluated every turn. It cannot be
+  // dropped: the system prompt tells the model to answer planning turns with
+  // JSON, and without a last word saying "reply in words" Llama 3.2 3B answered
+  // every chat message with {"respond": true} (build f3a9b6e, on a real phone;
+  // reproduced by eval/real/chat.real.test.ts).
   const chatOnly = !plans && ran === 0 && !failures.length && !denials.length;
-  if (!chatOnly) messages.push(
+  const fullNote = () =>
     answerNote({
       ran,
       acted,
@@ -656,19 +654,57 @@ export async function runAgent(
       // returned something — that exact deflection shipped (v1.2.0: "I
       // searched the web for tonight's match results", nothing behind it).
       emptySearch: results.includes('No results found.'),
-    }),
-  );
+    });
+  messages.push(chatOnly ? chatNote() : fullNote());
   const answerTail = tailLabel(messages);
   const started = Date.now();
   let streamed = '';
-  const res = await engine.generate(
-    messages,
-    (token) => {
-      streamed += token;
-      onEvent({ type: 'token', token });
-    },
-    { disableThinking: true, maxTokens: ANSWER_MAX_TOKENS },
-  );
+
+  /**
+   * One answer generation. Text that opens with "{" is HELD rather than
+   * streamed until it is clear it is not a planner decision, so the user never
+   * sees {"respond": true} flash up even on the turn the retry below fixes.
+   */
+  const answerOnce = async (): Promise<GenerateResult> => {
+    let held = '';
+    let open = false; // decided: this is prose, stream it
+    const res = await engine.generate(
+      messages,
+      (token) => {
+        if (open) {
+          streamed += token;
+          onEvent({ type: 'token', token });
+          return;
+        }
+        held += token;
+        const lead = held.trimStart();
+        if (!lead) return;
+        if (lead[0] !== '{') {
+          open = true;
+          streamed += held;
+          onEvent({ type: 'token', token: held });
+        }
+      },
+      { disableThinking: true, maxTokens: ANSWER_MAX_TOKENS },
+    );
+    // Held JSON-looking text that was not a decision after all (a reply that
+    // genuinely starts with a brace): show it now.
+    if (!open && held.trim() && !looksLikeDecision(held)) {
+      streamed += held;
+      onEvent({ type: 'token', token: held });
+    }
+    return res;
+  };
+
+  let res = await answerOnce();
+  if (looksLikeDecision(res.text)) {
+    // The safety net for the bug above: never show the planner's JSON as a
+    // reply. Ask again with the full instruction in place of the short one.
+    Trace.add('warn', `answer came out as planner JSON, retrying: ${res.text.slice(0, 60)}`);
+    messages[messages.length - 1] = fullNote();
+    res = await answerOnce();
+    if (looksLikeDecision(res.text)) res = { ...res, text: '' }; // -> salvage below
+  }
   Recorder.generation(
     'answer',
     messages,

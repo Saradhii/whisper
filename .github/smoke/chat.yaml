@@ -39,6 +39,13 @@ appId: com.whisper.app
     notVisible: "Stop generating"
     timeout: 900000
 - takeScreenshot: 04-first-reply
+# The reply must be words. Build f3a9b6e answered every chat message with the
+# planner's raw {"respond": true}, and this flow - which only timed replies -
+# passed it.
+- assertNotVisible:
+    text: '.*"respond".*'
+- assertNotVisible:
+    text: '.*\{"tool".*'
 - tapOn: "Ask anything…"
 - inputText: "What up"
 - tapOn: "Send message"
@@ -50,6 +57,13 @@ appId: com.whisper.app
     notVisible: "Stop generating"
     timeout: 900000
 - takeScreenshot: 04b-second-reply
+# The reply must be words. Build f3a9b6e answered every chat message with the
+# planner's raw {"respond": true}, and this flow - which only timed replies -
+# passed it.
+- assertNotVisible:
+    text: '.*"respond".*'
+- assertNotVisible:
+    text: '.*\{"tool".*'
 # Cold relaunch: a new process, the checkpoint restored from disk.
 - launchApp:
     stopApp: true
@@ -73,3 +87,13 @@ appId: com.whisper.app
     notVisible: "Stop generating"
     timeout: 900000
 - takeScreenshot: 08-tool-reply
+# The battery answer carries the actual level.
+- assertVisible:
+    text: '.*\d+ ?%.*'
+# The reply must be words. Build f3a9b6e answered every chat message with the
+# planner's raw {"respond": true}, and this flow - which only timed replies -
+# passed it.
+- assertNotVisible:
+    text: '.*"respond".*'
+- assertNotVisible:
+    text: '.*\{"tool".*'
