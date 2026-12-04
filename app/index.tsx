@@ -799,7 +799,7 @@ export default function Chat() {
           <ActivityIndicator />
           <Text style={styles.hint}>
             {preparing === activeId
-              ? 'Preparing the model (first time only, about 30 s)…'
+              ? 'Preparing the model (first time only)…'
               : loadProgress?.id === activeId
                 ? `loading model… ${Math.round(loadProgress.p * 100)}%`
                 : 'loading model…'}

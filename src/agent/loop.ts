@@ -278,12 +278,9 @@ export function openingPrompt(
   const prefix = [...agentPrefix(tools), ...history];
   if (planningTools(tools, history).length === 0) {
     if (coldChat(engine, tools)) {
-      return [...chatPrefix(), ...history, answerNote({ ran: 0, acted: false, failed: [], denied: [], emptySearch: false })];
+      return [...chatPrefix(), ...history];
     }
-    return [
-      ...prefix,
-      answerNote({ ran: 0, acted: false, failed: [], denied: [], emptySearch: false }),
-    ];
+    return prefix;
   }
   return [...prefix, turnReference(now, lastRequest), planInstruction([])];
 }
@@ -639,7 +636,17 @@ export async function runAgent(
   // and those get evaluated here instead. That is not waste — they are new
   // either way — but it is why a cache log can show the answer phase diverging
   // early and it does not mean a prefix was thrown away.
-  messages.push(
+  // A plain chat turn (never planned, nothing ran) gets NO trailing note.
+  // The note is ~80 tokens, re-evaluated on every turn, and because it sits
+  // between the user's message and the reply it also breaks the KV cache for
+  // the NEXT turn: the cached [..., user, note, reply] no longer matches the
+  // rendered [..., user, reply, next user], so the previous reply is evaluated
+  // again too. Without it a chat turn evaluates only the new message (~20
+  // tokens instead of ~90). The note's only job on this path — "do not claim
+  // you did anything" — is already a rule in the system prompt, and the
+  // router only skips planning for requests that name no tool domain.
+  const chatOnly = !plans && ran === 0 && !failures.length && !denials.length;
+  if (!chatOnly) messages.push(
     answerNote({
       ran,
       acted,

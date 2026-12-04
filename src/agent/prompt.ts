@@ -250,6 +250,7 @@ export function systemPrompt(tools: AnyTool[]): string {
       (modelName
         ? ` Under the hood you are the ${modelName} model, running locally with no cloud; if asked which model you are, say "I'm ${modelName}, running on your phone."`
         : ''),
+    `Keep replies short and natural, like a text message, unless asked for detail.`,
     ``,
     `You do real things on this phone by calling tools. On each planning turn,`,
     `reply with EXACTLY ONE JSON object and nothing else:`,

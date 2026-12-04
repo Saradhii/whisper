@@ -597,12 +597,16 @@ describe('runAgent answering', () => {
     expect(events.some((e) => e.type === 'tool')).toBe(false);
   });
 
-  it('tells the model not to promise anything when nothing ran', async () => {
-    const { engine, seen } = fakeEngine(['{"respond": true}', 'Hello!']);
+  it('ends a plain chat turn on the user\'s own words, so the reply extends the KV cache', async () => {
+    // A trailing note after the user's message cost ~80 tokens per chat turn
+    // AND broke the next turn's cache hit (the note sat between the message
+    // and the reply). The no-promise rule lives in the cached system prompt.
+    const { engine, seen } = fakeEngine(['Hello!']);
     await runAgent(engine, [echoTool], [{ role: 'user', content: 'hello' }], cb([]));
     const answerTurn = finalTurn(seen)[0]!;
-    const instruction = answerTurn.messages[answerTurn.messages.length - 1]!.content;
-    expect(instruction).toMatch(/do not claim or promise/);
+    const last = answerTurn.messages[answerTurn.messages.length - 1]!;
+    expect(last).toEqual({ role: 'user', content: 'hello' });
+    expect(answerTurn.messages[0]!.content).toMatch(/Promising to do something does NOT do it/);
   });
 
   it('asks for a past-tense summary when tools did run', async () => {
