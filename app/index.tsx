@@ -27,7 +27,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 
 import { runAgent, type AgentEvent } from '@/src/agent/loop';
-import { agentPrefix, localDate, toolPromptReserve } from '@/src/agent/prompt';
+import { localDate, toolPromptReserve } from '@/src/agent/prompt';
 import { TOOLS } from '@/src/agent/tools';
 import * as Trace from '@/src/agent/trace';
 import Composer from '@/src/chat/Composer';
@@ -425,68 +425,23 @@ export default function Chat() {
     return counted.slice(start).map((c) => c.message);
   };
 
-  // Warm the KV cache for the turn the user is about to send, while they are
-  // still reading or typing: the agent's system message (~7.3k characters,
-  // ~1970 tokens of tool catalog, rules and worked examples) AND the open
-  // conversation's history. Until the prefix was warmed, it was evaluated for
-  // the first time inside the user's first message — measured at 37.2s of a
-  // 41.2s opening turn; the history had the same problem on every cold start
-  // and every conversation switch, where the first message re-read the whole
-  // chat before answering.
+  // No background warm-up of the KV cache. It used to evaluate the agent's
+  // ~2000-token system prefix when the model loaded and after every reply, so
+  // a tool request would find it cached. But a running prefill can only stop
+  // at an n_batch boundary (512 tokens: ~8 s on a phone, minutes on the test
+  // AVD), so a message sent during a warm-up waited for it. Measured on the
+  // AVD (2026-12-04): "Hi" waited 2.5 min behind it, "What up" 3 min, for
+  // ~90 s replies. A message now always starts on an idle model; the price is
+  // that the first tool request of a session evaluates the prefix itself.
   //
-  // Runs when the model becomes ready and when the open conversation changes —
-  // not after each turn, where the cache is already exactly this.
-  //
-  // ONLY for a model that will actually run the agent. A model without `tools`
-  // never calls runAgent — every turn goes down the plain-chat path with
-  // `chatSystemPrompt`, which shares almost nothing with this prefix.
-  //
-  // Best-effort and unawaited: if it fails or the user sends first, the turn
-  // cancels it and pays what it would have paid anyway.
-  // Never while a turn is in flight: the first message of a new chat creates its
-  // conversation id, which used to re-key this effect AFTER the turn had
-  // cancelled every prewarm, and the turn's own token count then queued behind
-  // the fresh one (~29 s on the test AVD). It runs again once the reply is in,
-  // which also warms the agent prefix after a turn that took the chat prefix.
-  // Nor while the user is typing: a running prefill stops only at its next
-  // n_batch boundary (~8 s of work on a phone), and that wait belongs in the
-  // typing, not after send. A message typed before the warm-up finishes then
-  // starts on an idle model.
-  const typing = input.trim().length > 0;
-  const warmFor =
-    ready && activeId && syncedConv !== undefined && !busy && !typing
-      ? `${activeId}|${syncedConv}`
-      : null;
+  // What remains: first load of an uncensored model runs the canary
+  // self-test (its result drives the header badge).
+  const verifyFor = ready && activeId ? activeId : null;
   useEffect(() => {
-    if (!warmFor) return;
-    const spec = activeId ? ModelManager.getModel(activeId) : null;
-    if (!spec) return;
-    let cancelled = false;
-    const turnAtWarm = turnRef.current;
-    void (async () => {
-      // First load of an uncensored model → run the canary self-test (result
-      // drives the header badge). BEFORE the warm-up, not beside it: its
-      // generations evict whatever the cache holds, so a prewarm that ran
-      // first would be thrown away.
-      await ensureVerified(spec).catch(() => {});
-      if (cancelled || !spec.tools) return;
-      const engine = engineFor(spec);
-      const history = await budgetedHistory(
-        engine,
-        spec.nCtx,
-        ChatStore.getCurrentMessages().map((m) => ({ ...m })),
-        true,
-      ).catch(() => [] as ChatMessage[]);
-      if (cancelled || turnRef.current !== turnAtWarm) return;
-      await engine.prewarm?.([...agentPrefix(TOOLS), ...history]);
-    })();
-    return () => {
-      cancelled = true;
-      // Stop it running, not just from starting: see `typing` above.
-      engineFor(spec).cancelPrewarm?.();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on warmFor
-  }, [warmFor]);
+    if (!verifyFor) return;
+    const spec = ModelManager.getModel(verifyFor);
+    if (spec) void ensureVerified(spec).catch(() => {});
+  }, [verifyFor]);
 
 
   // Takes the text explicitly rather than reading `input`, so a suggestion chip
