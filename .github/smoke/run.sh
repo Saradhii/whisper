@@ -24,6 +24,10 @@ done
 adb shell settings put global window_animation_scale 0
 adb shell settings put global transition_animation_scale 0
 adb shell settings put global animator_duration_scale 0
+# A busy emulator's own launcher can hit an ANR, and its "isn't responding"
+# dialog covers the app (run 47278325887 failed on exactly that, before the
+# app had done anything). Suppress ANR dialogs; the flows also tap "Wait".
+adb shell settings put global hide_error_dialogs 1 || true
 # A phone-shaped screen; the default AVD is 320x640.
 adb shell wm size 1080x2400
 adb shell wm density 420

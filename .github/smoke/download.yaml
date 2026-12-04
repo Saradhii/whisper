@@ -6,6 +6,11 @@ appId: com.whisper.app
 # No clearState: the APK was installed seconds ago, and `pm clear` right before
 # launch is one more package change for Android to relaunch the activity over.
 - launchApp
+- runFlow:
+    when:
+      visible: "isn't responding"
+    commands:
+      - tapOn: "Wait"
 - extendedWaitUntil:
     visible: "Choose a model"
     timeout: 120000
