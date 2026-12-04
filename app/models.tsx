@@ -72,20 +72,6 @@ export default function Models() {
 
   const active = ModelManager.getActive();
 
-  // Cancel throws the partial file away; past a few seconds of downloading
-  // that is real data (and maybe mobile data) lost, so ask — Pause keeps it.
-  const confirmCancel = (spec: ModelSpec) => {
-    const written = ModelManager.getStatus(spec.id).bytesWritten;
-    if (written < 50 * 1024 * 1024) {
-      void ModelManager.cancelDownload(spec.id);
-      return;
-    }
-    Alert.alert('Cancel download?', `The ${formatBytes(written)} downloaded so far will be deleted. Pause keeps it so you can resume later.`, [
-      { text: 'Keep downloading', style: 'cancel' },
-      { text: 'Delete partial file', style: 'destructive', onPress: () => void ModelManager.cancelDownload(spec.id) },
-    ]);
-  };
-
   const confirmDelete = (spec: ModelSpec) => {
     Alert.alert('Delete model?', `${spec.name} will be removed from this device.`, [
       { text: 'Cancel', style: 'cancel' },
@@ -186,7 +172,7 @@ export default function Models() {
                       deviceRam={deviceRam}
                       onDownload={() => startDownload(item)}
                       onPause={() => void ModelManager.pauseDownload(item.id)}
-                      onCancel={() => confirmCancel(item)}
+                      onCancel={() => void ModelManager.cancelDownload(item.id)}
                       onDelete={() => confirmDelete(item)}
                       onUse={() => ModelManager.setActive(item.id)}
                     />
@@ -276,8 +262,10 @@ const ModelRow = memo(
             <Text style={styles.progressText}>{Math.round(status.progress * 100)}%</Text>
           </View>
           <View style={styles.actions}>
-            <Text style={styles.progressBytes} numberOfLines={2}>
-              {downloadLine(status)}
+            <Text style={styles.progressBytes}>
+              {status.paused ? 'Paused · ' : ''}
+              {formatBytes(status.bytesWritten)}
+              {status.bytesTotal > 0 ? ` of ${formatBytes(status.bytesTotal)}` : ''}
             </Text>
             {status.downloading ? (
               <Touchable style={styles.btnGhost} onPress={onPause} accessibilityRole="button" accessibilityLabel={`Pause download of ${spec.name}`}>
@@ -324,29 +312,8 @@ const ModelRow = memo(
     prev.status.downloading === next.status.downloading &&
     prev.status.paused === next.status.paused &&
     prev.status.progress === next.status.progress &&
-    prev.status.bytesWritten === next.status.bytesWritten &&
-    prev.status.bytesPerSec === next.status.bytesPerSec &&
-    prev.status.retrying === next.status.retrying,
+    prev.status.bytesWritten === next.status.bytesWritten,
 );
-
-function formatDuration(sec: number): string {
-  if (sec < 60) return `${Math.max(1, Math.round(sec))} s`;
-  if (sec < 3600) return `${Math.round(sec / 60)} min`;
-  const h = Math.floor(sec / 3600);
-  return `${h} h ${Math.round((sec - h * 3600) / 60)} min`;
-}
-
-/** "312 MB of 1.1 GB · 8.4 MB/s · 2 min left", or the paused/retrying state. */
-function downloadLine(status: ModelManager.ModelStatus): string {
-  const bytes =
-    formatBytes(status.bytesWritten) + (status.bytesTotal > 0 ? ` of ${formatBytes(status.bytesTotal)}` : '');
-  if (status.paused) return `Paused · ${bytes} saved — Resume continues where it stopped`;
-  if (status.retrying) return `Connection dropped — retrying (${status.retrying}/3) · ${bytes} kept`;
-  const rate = status.bytesPerSec ?? 0;
-  if (rate <= 0) return `${bytes} · connecting…`;
-  const left = status.bytesTotal > status.bytesWritten ? (status.bytesTotal - status.bytesWritten) / rate : 0;
-  return `${bytes} · ${formatBytes(rate)}/s${left > 0 ? ` · ${formatDuration(left)} left` : ''}`;
-}
 
 function AddCustomModel() {
   const { colors } = useTheme();

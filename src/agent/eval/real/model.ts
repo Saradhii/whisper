@@ -47,15 +47,8 @@ export const RUNNER_DIR =
  *  would have truncated. */
 export const CONTEXT_SIZE = Number(process.env.WHISPER_EVAL_CTX ?? 4096);
 
-/** CPU threads and batch size for the context. Unset means node-llama-cpp's
- *  defaults (every core), which is right for the accuracy suite. The latency
- *  bench (`npm run bench:turn`) sets 4 / 512 to mirror `initContext()` on
- *  Android: ANDROID_THREADS and n_batch 512. */
-const THREADS = process.env.WHISPER_EVAL_THREADS ? Number(process.env.WHISPER_EVAL_THREADS) : undefined;
-const BATCH = process.env.WHISPER_EVAL_BATCH ? Number(process.env.WHISPER_EVAL_BATCH) : undefined;
-
 /** Extra stop strings, mirroring `spec.stop` for this model in the catalog. */
-const STOP = process.env.WHISPER_EVAL_STOP?.split(',') ?? ['<|im_end|>'];
+const STOP = ['<|im_end|>'];
 
 /**
  * Hard ceiling on one generation, in ms.
@@ -166,11 +159,6 @@ export function availability(): Availability {
 
 type Grammar = { readonly __grammar?: never };
 
-type Sequence = {
-  readonly tokenMeter: { usedInputTokens: number; usedOutputTokens: number };
-  clearHistory(): Promise<void>;
-};
-
 type CompletionOptions = {
   grammar?: Grammar;
   maxTokens?: number;
@@ -180,11 +168,8 @@ type CompletionOptions = {
   onTextChunk?: (chunk: string) => void;
 };
 
-/** node-llama-cpp's Token is a branded number. */
-type Token = number & { __token?: never };
-
 type Completion = {
-  generateCompletion(prompt: string | Token[], options: CompletionOptions): Promise<string>;
+  generateCompletion(prompt: string, options: CompletionOptions): Promise<string>;
 };
 
 type Runner = {
@@ -192,16 +177,9 @@ type Runner = {
     gpu: string | false;
     createGrammar(options: { grammar: string }): Promise<Grammar>;
     loadModel(options: { modelPath: string }): Promise<{
-      createContext(options: {
-        contextSize: number;
-        sequences: number;
-        threads?: number;
-        batchSize?: number;
-      }): Promise<{
-        getSequence(): Sequence;
+      createContext(options: { contextSize: number; sequences: number }): Promise<{
+        getSequence(): object;
       }>;
-      /** specialTokens=true parses `<|eot_id|>` etc. as control tokens. */
-      tokenize(text: string, specialTokens: boolean): Token[];
       dispose(): Promise<void>;
     }>;
   }>;
@@ -246,13 +224,6 @@ export type RealModel = {
       onToken?: (t: string) => void;
     },
   ): Promise<string>;
-  /** Cumulative tokens the sequence has evaluated (input = prefill, output =
-   *  decode). Diff two readings to get one generation's work — the input delta
-   *  is exactly `num_prompt_tokens - n_past` on device, i.e. what the KV cache
-   *  could NOT serve. */
-  usage(): { input: number; output: number };
-  /** Drop the KV cache, as a fresh `initLlama` with no snapshot would. */
-  reset(): Promise<void>;
   dispose(): Promise<void>;
 };
 
@@ -286,14 +257,8 @@ export async function loadRealModel(): Promise<RealModel> {
 
   const llama = await runner.getLlama(USE_GPU ? undefined : { gpu: false });
   const model = await llama.loadModel({ modelPath: MODEL_PATH });
-  const context = await model.createContext({
-    contextSize: CONTEXT_SIZE,
-    sequences: 1,
-    ...(THREADS ? { threads: THREADS } : {}),
-    ...(BATCH ? { batchSize: BATCH } : {}),
-  });
-  const sequence = context.getSequence();
-  const completion = new runner.LlamaCompletion({ contextSequence: sequence });
+  const context = await model.createContext({ contextSize: CONTEXT_SIZE, sequences: 1 });
+  const completion = new runner.LlamaCompletion({ contextSequence: context.getSequence() });
 
   // Compiling a GBNF grammar is not free and the loop rebuilds the same two
   // grammars (with and without the `respond` alternative) for every single
@@ -351,12 +316,7 @@ export async function loadRealModel(): Promise<RealModel> {
       let text: string;
       try {
         text = await withTimeout(
-          // Tokens, not the string: generateCompletion(string) tokenizes with
-          // special tokens OFF, so `<|eot_id|>` and the role headers reached
-          // the model as literal text (7 pieces for `<|eot_id|>` alone) and
-          // Llama answered "Hi" in the user's voice. llama.rn parses them as
-          // control tokens on device; this now does the same.
-          completion.generateCompletion(model.tokenize(prompt, true), {
+          completion.generateCompletion(prompt, {
             ...(grammar ? { grammar } : {}),
             maxTokens: opts.maxTokens ?? 1024,
             temperature: opts.temperature ?? 0.7,
@@ -380,11 +340,6 @@ export async function loadRealModel(): Promise<RealModel> {
       // parser and every `mustContain` assertion seeing the same string.
       return text.trim();
     },
-    usage: () => ({
-      input: sequence.tokenMeter.usedInputTokens,
-      output: sequence.tokenMeter.usedOutputTokens,
-    }),
-    reset: () => sequence.clearHistory(),
     dispose: () => model.dispose(),
   };
 }

@@ -2,10 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import type { AgentMessage, Engine, GenerateResult } from '@/src/engines/types';
-import { approxTokens, clampResult, openingPrompt, runAgent, type AgentEvent } from './loop';
-import { renderSearchTurn } from './parse';
+import { approxTokens, clampResult, runAgent, type AgentEvent } from './loop';
 import { agentPrefix } from './prompt';
-import * as Trace from './trace';
 import { defineTool } from './types';
 
 type Seen = {
@@ -120,7 +118,7 @@ describe('runAgent (grammar-constrained)', () => {
     // accuracy: with the table this far from the decision point, a real model
     // stopped resolving "What have I got on Monday?" to a single day.
     expect(system.content).not.toContain('2026-08-02');
-    expect(system.content).not.toContain('This week means today to');
+    expect(system.content).not.toContain('tomorrow 2026-08-03');
     expect(system.content).not.toMatch(/Reference, not a request/);
 
     // The reference block sits AFTER the history — the history is the largest
@@ -132,7 +130,7 @@ describe('runAgent (grammar-constrained)', () => {
     expect(reference.content).toContain('"what is the score"');
     // The date table lives here, next to the decision, and nowhere else.
     expect(reference.content).toContain('2026-08-02');
-    expect(reference.content).toContain('today Sunday 2026-08-02, tomorrow Monday');
+    expect(reference.content).toContain('tomorrow 2026-08-03');
 
     // The tail is the only thing rewritten between planning steps.
     const tail = prompt[prompt.length - 1]!;
@@ -341,39 +339,6 @@ describe('runAgent repeat suppression', () => {
     expect(
       seen.flatMap((s) => s.messages).find((m) => m.content.includes('this call was already made and it returned')),
     ).toBeDefined();
-  });
-
-  it('does not re-fetch the page web_search already read', async () => {
-    let fetches = 0;
-    const search = defineTool({
-      name: 'web_search',
-      description: 'search',
-      params: z.object({ query: z.string() }),
-      label: () => 'Search',
-      execute: async (a) =>
-        renderSearchTurn(a.query, { url: 'https://news.example.com/ai', text: 'Three headlines.' }, '- Other — https://o.example.com'),
-    });
-    const fetch = defineTool({
-      name: 'web_fetch',
-      description: 'fetch',
-      params: z.object({ url: z.string() }),
-      label: () => 'Fetch',
-      execute: async () => {
-        fetches++;
-        return 'page';
-      },
-    });
-    const { engine, seen } = fakeEngine([
-      '{"tool": "web_search", "arguments": {"query": "ai news"}}',
-      '{"tool": "web_fetch", "arguments": {"url": "https://news.example.com/ai"}}',
-      'Three headlines.',
-    ]);
-    await runAgent(engine, [search, fetch], [{ role: 'user', content: 'search the web for ai news' }], cb([]));
-    expect(fetches).toBe(0);
-    // Planning stops there: search, the suppressed fetch, then the answer.
-    expect(seen).toHaveLength(3);
-    expect(seen[2]!.grammar).toBe(false);
-    expect(seen[2]!.messages.some((m) => m.content.includes('the search already read for you'))).toBe(true);
   });
 
   it('ignores argument key order when deciding what counts as a repeat', async () => {
@@ -762,177 +727,5 @@ describe('tool result bounding', () => {
     // budget an under-spend. Erring the other way would defeat the clamp.
     const text = 'a'.repeat(300);
     expect(approxTokens(text)).toBeGreaterThanOrEqual(100);
-  });
-});
-
-describe('runAgent — post-tool planning skip', () => {
-  // A terminal action: one success satisfies a single ask.
-  const alarm = (run: () => Promise<string> = async () => 'Alarm set for 7:00.') =>
-    defineTool({
-      name: 'set_alarm',
-      description: 'set an alarm',
-      params: z.object({ hour: z.number() }),
-      label: (a) => `Set alarm ${a.hour}`,
-      requiresConfirmation: true,
-      mutates: true,
-      terminal: true,
-      execute: run,
-    });
-  // A terminal READ: its result is the answer, unless the ask was an action.
-  const calendar = defineTool({
-    name: 'list_calendar_events',
-    description: 'read the calendar',
-    params: z.object({}),
-    label: () => 'Read calendar',
-    terminal: true,
-    execute: async () => 'Dentist at 4pm.',
-  });
-  // Not terminal: its result feeds the next call.
-  const contacts = defineTool({
-    name: 'search_contacts',
-    description: 'find a person',
-    params: z.object({ query: z.string() }),
-    label: (a) => `Search ${a.query}`,
-    execute: async () => 'Arun: +91 98450 12345',
-  });
-
-  const SET = '{"tool": "set_alarm", "arguments": {"hour": 7}}';
-  const RESPOND = '{"respond": true}';
-  const user = (content: string) => [{ role: 'user' as const, content }];
-
-  it('answers straight after a successful terminal call on a single ask', async () => {
-    // The whole point: plan → tool → answer. The second plan's only possible
-    // output here is {"respond": true}, a full generation spent to say so.
-    const { engine, seen } = fakeEngine([SET, 'Done — alarm set for 7.']);
-    const events: AgentEvent[] = [];
-    Trace.setEnabled(true);
-    Trace.clear();
-    try {
-      await runAgent(engine, [alarm()], user('set an alarm for 7am'), cb(events));
-      expect(Trace.list().some((e) => /skipped post-tool planning/.test(e.label))).toBe(true);
-    } finally {
-      Trace.setEnabled(false);
-    }
-    expect(planning(seen)).toHaveLength(1);
-    expect(finalTurn(seen)).toHaveLength(1);
-    expect(events).toContainEqual({ type: 'token', token: 'Done — alarm set for 7.' });
-    // The answer still sees the result it is reporting on.
-    const answerPrompt = finalTurn(seen)[0]!.messages;
-    expect(answerPrompt.some((m) => m.content.includes('Alarm set for 7:00.'))).toBe(true);
-  });
-
-  it('plans again after a DENIED terminal call', async () => {
-    // A refusal is not a satisfied request: the planner gets the chance to
-    // respond (ask what they want instead) rather than the turn ending as if
-    // the action had happened.
-    const { engine, seen } = fakeEngine([SET, RESPOND, 'OK, I did not set it.']);
-    await runAgent(engine, [alarm()], user('set an alarm for 7am'), cb([], false));
-    expect(planning(seen)).toHaveLength(2);
-  });
-
-  it('plans again after a terminal call that THREW', async () => {
-    // A failure may be fixed by a retry or a different tool; only the planner
-    // can decide that.
-    const failing = alarm(async () => {
-      throw new Error('clock app missing');
-    });
-    const { engine, seen } = fakeEngine([SET, RESPOND, 'Sorry, that failed.']);
-    await runAgent(engine, [failing], user('set an alarm for 7am'), cb([]));
-    expect(planning(seen)).toHaveLength(2);
-  });
-
-  it('plans again after a NON-terminal call', async () => {
-    // search_contacts finds the number; texting it would be the next decision.
-    const { engine, seen } = fakeEngine([
-      '{"tool": "search_contacts", "arguments": {"query": "Arun"}}',
-      RESPOND,
-      'Arun is +91 98450 12345.',
-    ]);
-    await runAgent(engine, [contacts], user("what's Arun's number"), cb([]));
-    expect(planning(seen)).toHaveLength(2);
-  });
-
-  it('plans again when the request carries more than one ask', async () => {
-    // The alarm is set; skipping here would drop the reminder silently and
-    // leave the unconstrained answer free to claim both.
-    const { engine, seen } = fakeEngine([SET, RESPOND, 'Alarm set.']);
-    await runAgent(engine, [alarm()], user('set an alarm for 7 and remind me at 8'), cb([]));
-    expect(planning(seen)).toHaveLength(2);
-  });
-
-  it('ends on a terminal READ only when the request names no action', async () => {
-    const READ = '{"tool": "list_calendar_events", "arguments": {}}';
-    const asked = fakeEngine([READ, 'Dentist at 4pm.']);
-    await runAgent(asked.engine, [calendar], user("what's on my calendar tomorrow"), cb([]));
-    expect(planning(asked.seen)).toHaveLength(1);
-
-    // One ask, no conjunction — but the read is only the first step of it.
-    const relay = fakeEngine([READ, RESPOND, 'Here is your schedule.']);
-    await runAgent(relay.engine, [calendar], user('email Priya my schedule for tomorrow'), cb([]));
-    expect(planning(relay.seen)).toHaveLength(2);
-  });
-});
-
-describe('openingPrompt — what the composer prefills while the user types', () => {
-  // The speculative prefill is worth exactly as much as this equality: a
-  // prompt that differs by one byte from the turn's first generation warms a
-  // prefix the turn then misses, and nothing reports it.
-  const now = new Date(2026, 7, 12, 9, 15);
-  const noop = { onEvent: () => {}, confirm: async () => true };
-
-  it('is byte-identical to the first planning prompt', async () => {
-    const history = [{ role: 'user' as const, content: 'echo hello please' }];
-    const { engine, seen } = fakeEngine(['{"respond": true}', 'Hello.']);
-    await runAgent(engine, [echoTool], history, noop, now);
-    expect(seen[0]!.grammar).toBe(true);
-    expect(seen[0]!.messages).toEqual(openingPrompt([echoTool], history, now));
-  });
-
-  it('is byte-identical to the answer prompt on a fast-pathed turn', async () => {
-    const history = [{ role: 'user' as const, content: 'thanks' }];
-    const { engine, seen } = fakeEngine(['You are welcome.']);
-    await runAgent(engine, [echoTool], history, noop, now);
-    expect(seen).toHaveLength(1);
-    expect(seen[0]!.grammar).toBe(false);
-    expect(seen[0]!.messages).toEqual(openingPrompt([echoTool], history, now));
-  });
-});
-
-describe('cold agent prefix (first message after a model load)', () => {
-  const echo = echoTool;
-  const cb = { onEvent: () => {}, confirm: async () => true };
-  const SHORT = /^You are Whisper, a friendly/;
-
-  it('answers a greeting behind the short chat prefix while the agent prefix is cold', async () => {
-    const { engine, seen } = fakeEngine(['Hey!']);
-    engine.prefixCached = () => false;
-    await runAgent(engine, [echo], [{ role: 'user', content: 'Hi' }], cb);
-    expect(seen).toHaveLength(1);
-    expect(seen[0]!.messages[0]!.content).toMatch(SHORT);
-    expect(seen[0]!.messages[0]!.content.length).toBeLessThan(400);
-  });
-
-  it('shares the agent prefix once it is cached, so the cache is not split', async () => {
-    const { engine, seen } = fakeEngine(['Hey!']);
-    engine.prefixCached = (sys) => sys === agentPrefix([echo])[0]!.content;
-    await runAgent(engine, [echo], [{ role: 'user', content: 'Hi' }], cb);
-    expect(seen[0]!.messages[0]).toEqual(agentPrefix([echo])[0]);
-  });
-
-  it('always plans behind the full agent prefix, cold or not', async () => {
-    const { engine, seen } = fakeEngine(['{"respond": true}', 'ok']);
-    engine.prefixCached = () => false;
-    await runAgent(engine, [echo], [{ role: 'user', content: 'echo yo' }], cb);
-    expect(seen[0]!.grammar).toBe(true);
-    expect(seen[0]!.messages[0]).toEqual(agentPrefix([echo])[0]);
-  });
-
-  it('renders the same cold opening prompt the turn will send', async () => {
-    const { engine, seen } = fakeEngine(['Hey!']);
-    engine.prefixCached = () => false;
-    const history = [{ role: 'user' as const, content: 'Hi' }];
-    const opening = openingPrompt([echo], history, new Date(), engine);
-    await runAgent(engine, [echo], history, cb);
-    expect(seen[0]!.messages).toEqual(opening);
   });
 });

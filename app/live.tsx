@@ -1,50 +1,57 @@
-// Live voice mode: a hands-free spoken conversation, on device. All of the
-// conversation logic lives in src/voice/liveSession.ts; this screen renders
-// its state: the orb, what the user said, what the assistant is saying, and a
-// fix for whatever went wrong. Tap the orb to interrupt a reply (or to end
-// your turn early); End leaves. No emoji.
+// Live voice mode: a hands-free spoken conversation (like ChatGPT voice). Loops
+// listen → transcribe → think → speak entirely on-device. The orb reflects the
+// current phase; a caption shows the latest transcript/reply. No emoji.
 import { Ionicons } from '@expo/vector-icons';
+import { requestRecordingPermissionsAsync } from 'expo-audio';
 import { useKeepAwake } from 'expo-keep-awake';
 import { router } from 'expo-router';
 import { useVoiceAmplitude } from 'expo-thinking-orbs';
-import { useEffect, useState, useSyncExternalStore } from 'react';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { engineFor, type ChatMessage } from '@/src/engines';
+import * as ModelManager from '@/src/models/ModelManager';
 import { Touchable, useTheme, useThemedStyles, type Colors } from '@/src/theme';
-import LiveOrb, { type OrbPhase } from '@/src/voice/LiveOrb';
-import { LiveSession, type LivePhase, type LiveState } from '@/src/voice/liveSession';
+import LiveOrb, { orbLevel, type OrbPhase } from '@/src/voice/LiveOrb';
+import * as SpeechService from '@/src/voice/SpeechService';
+import * as Tts from '@/src/voice/tts/TtsService';
+import * as TtsSettings from '@/src/voice/tts/TtsStore';
+import { listenOnce, type VadHandle } from '@/src/voice/vad';
 
-const ORB: Record<LivePhase, OrbPhase> = {
-  preparing: 'connecting',
-  paused: 'connecting',
-  listening: 'listening',
-  hearing: 'listening',
-  transcribing: 'thinking',
-  thinking: 'thinking',
-  speaking: 'speaking',
-  error: 'error',
+const SYSTEM: ChatMessage = {
+  role: 'system',
+  content:
+    'You are Whisper in a spoken voice conversation. Reply in one or two short, ' +
+    'natural sentences — conversational, not a list. No markdown, no emoji.',
 };
 
-const PHASE_LABEL: Record<LivePhase, string> = {
-  preparing: 'Getting ready…',
-  paused: 'Paused',
+// Keep only the most recent turns in the prompt. Live sessions run for many
+// turns; an unbounded history grows the prompt (and KV cache) every turn until
+// it overflows the 4096-token context. Spoken replies are short, so a few
+// turns of context is plenty.
+/** Caption repaint interval while streaming. Matches the chat screen's flush. */
+const CAPTION_MS = 33;
+
+const MAX_HISTORY = 12; // messages (6 user/assistant turns)
+
+// What the caption says when a listening window ends without a turn. Three
+// cases, because they want three different things from the user: the mic
+// heard essentially nothing (a peak under 0.02 is recorder hiss — the phone
+// is muted, covered, or another app holds the mic); it heard sound that
+// never read as speech (too quiet or too far); or it heard speech that
+// whisper could not make words of.
+const NO_AUDIO_HINT = "I can't hear the microphone. Is another app using it?";
+const NO_SPEECH_HINT = "I didn't catch that — try speaking a little closer.";
+const NO_WORDS_HINT = "I heard something but couldn't make out words — say it again?";
+
+const CAPTIONS: Record<OrbPhase, string> = {
+  connecting: 'Getting ready…',
   listening: 'Listening…',
-  hearing: 'Listening…',
-  transcribing: 'Heard you — transcribing…',
   thinking: 'Thinking…',
-  speaking: 'Speaking — tap the orb to interrupt',
-  error: 'Live conversation stopped',
+  speaking: 'Speaking…',
+  error: 'Something went wrong',
 };
-
-function diagLine(s: LiveState): string {
-  const d = s.diag;
-  if (d.health === 'closed') return 'mic: closed';
-  return (
-    `mic (${d.source}): ${d.health} · ${d.frames} frames · ${d.fps}/s · ` +
-    `level ${d.levelDb} dB · floor ${d.floorDb} dB · speech > ${d.onDb} dB · peak ${d.peakDb} dB`
-  );
-}
 
 export default function Live() {
   const { colors } = useTheme();
@@ -52,146 +59,242 @@ export default function Live() {
   const insets = useSafeAreaInsets();
   // A hands-free conversation must not be ended by the screen dozing off.
   useKeepAwake();
-  // Mic level lives in a SharedValue read by the orb on the UI thread, so
-  // ten level updates a second never re-render this screen.
+  const [phase, setPhase] = useState<OrbPhase>('connecting');
+  // Mic level lives in a SharedValue, not React state: the VAD polls amplitude
+  // every 120 ms purely to drive the orb, and routing that through setState
+  // re-rendered this whole screen several times a second to animate one shape.
+  // The orb reads this on the UI thread; writing it never re-renders.
   const mic = useVoiceAmplitude();
-  const [session] = useState(() => new LiveSession((unit) => mic.set(unit)));
-  const state = useSyncExternalStore(session.subscribe, session.getState);
-  const [showDiag, setShowDiag] = useState(false);
+  const [caption, setCaption] = useState('');
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    void session.start();
-    return () => session.dispose();
-  }, [session]);
+  const aliveRef = useRef(true);
+  const vadRef = useRef<VadHandle | null>(null);
+  const historyRef = useRef<ChatMessage[]>([]);
+  // The engine driving this session, captured so exit/unmount can interrupt an
+  // in-flight generation without re-resolving the active model.
+  const stopEngineRef = useRef<(() => void) | null>(null);
+
+  async function run() {
+    const active = ModelManager.getActive();
+    if (!active) {
+      setError('Download a model first.');
+      setPhase('error');
+      return;
+    }
+    const perm = await requestRecordingPermissionsAsync();
+    if (!perm.granted) {
+      setError('Microphone access is off. Allow it in Settings to talk to Whisper.');
+      setPhase('error');
+      return;
+    }
+    await TtsSettings.init();
+    const voiceSid = TtsSettings.get().voiceSid;
+    // Release any audio player left over from the voice-settings preview: a
+    // live AudioPlayer holding the output session crashes AudioRecord when we
+    // start listening. Then warm up STT only — the TTS model loads lazily on
+    // the first spoken reply, so recording never runs during TTS setup.
+    Tts.stop();
+    try {
+      await SpeechService.loadWhisper();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setPhase('error');
+      return;
+    }
+
+    try {
+      while (aliveRef.current) {
+        try {
+          // 1. Listen (release any playback first so the mic gets a clean session)
+          Tts.stop();
+          setPhase('listening');
+          // The caption is NOT cleared here: a "didn't hear anything" hint from
+          // the previous window has to survive into this one, or it would flash
+          // for a frame and vanish. It clears on the next transcript.
+          const { promise, handle } = listenOnce((amp) => {
+            if (aliveRef.current) mic.set(orbLevel(amp));
+          });
+          vadRef.current = handle;
+          const { pcm, peak, floor } = await promise;
+          mic.set(0);
+          if (!aliveRef.current) return;
+          if (!pcm) {
+            // No speech — keep listening, but say so. This used to restart
+            // silently, and on a phone whose mic never crossed the old fixed
+            // threshold that looked like "Listening…" forever with no clue
+            // why. The two numbers are the clue: peak is what the mic heard,
+            // floor is the room.
+            if (__DEV__) console.log(`[live] no speech: peak=${peak.toFixed(3)} floor=${floor.toFixed(3)}`);
+            setCaption(peak < 0.02 ? NO_AUDIO_HINT : NO_SPEECH_HINT);
+            continue;
+          }
+
+          // 2. Transcribe
+          setPhase('thinking');
+          const text = await SpeechService.transcribe(pcm);
+          if (!aliveRef.current) return;
+          if (!text.trim()) {
+            if (__DEV__) console.log(`[live] empty transcript: peak=${peak.toFixed(3)} floor=${floor.toFixed(3)}`);
+            setCaption(NO_WORDS_HINT);
+            continue;
+          }
+          setCaption(text);
+          historyRef.current.push({ role: 'user', content: text });
+
+          // 3. Think + speak, streamed sentence-by-sentence: the first sentence
+          //    plays while the model is still generating the rest, so the reply
+          //    starts sounding out far sooner than waiting for the whole thing.
+          const speech = Tts.speakStream(voiceSid);
+          let reply = '';
+          let started = false;
+          try {
+            // The caption is repainted on a timer, not per token. Tokens arrive
+            // faster than React can paint, and every setCaption here re-renders
+            // the screen including the animated orb — stealing JS-thread time
+            // from this very callback, which is also what feeds speech.push()
+            // and therefore time-to-first-audio. Chat fixed this the same way;
+            // live, where latency actually matters, had been left out.
+            let captionTimer: ReturnType<typeof setTimeout> | null = null;
+            const flushCaption = () => {
+              captionTimer = null;
+              if (aliveRef.current) setCaption(reply);
+            };
+            stopEngineRef.current = () => void engineFor(active).stop();
+            const res = await engineFor(active).generate(
+              [SYSTEM, ...historyRef.current],
+              (tok) => {
+                reply += tok;
+                if (!aliveRef.current) return;
+                if (!started) {
+                  started = true;
+                  setPhase('speaking');
+                }
+                // Audio is never delayed — only the on-screen text is batched.
+                speech.push(tok);
+                if (!captionTimer) captionTimer = setTimeout(flushCaption, CAPTION_MS);
+              },
+              // Spoken replies are one or two sentences — cap tokens so a runaway
+              // generation can't stall the conversation.
+              { disableThinking: true, maxTokens: 220 },
+            );
+            if (captionTimer) clearTimeout(captionTimer);
+            if (aliveRef.current && reply) setCaption(reply);
+            // Grammar/non-streaming fallback: use the final text if nothing streamed.
+            if (!reply.trim() && res.text) {
+              reply = res.text;
+              setPhase('speaking');
+              setCaption(reply);
+              speech.push(res.text);
+            }
+          } catch (e) {
+            speech.cancel();
+            throw e;
+          }
+          if (!aliveRef.current) {
+            speech.cancel();
+            return;
+          }
+          historyRef.current.push({ role: 'assistant', content: reply });
+          if (historyRef.current.length > MAX_HISTORY) {
+            historyRef.current.splice(0, historyRef.current.length - MAX_HISTORY);
+          }
+
+          // 4. Wait for all queued speech to finish before listening again.
+          await speech.end();
+          if (!aliveRef.current) return;
+        } catch (e) {
+          return fail(e); // any turn error → error screen, never a crash
+        }
+      }
+    } finally {
+      // Back to chat: free the voice models so a large chat model gets its RAM
+      // headroom back. Both reload lazily on the next voice use.
+      void SpeechService.unloadWhisper();
+      void Tts.unload();
+    }
+  }
+
+  function fail(e: unknown) {
+    if (!aliveRef.current) return;
+    setError(e instanceof Error ? e.message : String(e));
+    setPhase('error');
+  }
 
   const exit = () => {
-    session.dispose();
+    aliveRef.current = false;
+    vadRef.current?.cancel();
+    Tts.stop();
+    // aliveRef alone cannot be observed until engine.generate() resolves, so
+    // without this the model keeps decoding up to maxTokens on all four
+    // performance cores for a reply nobody will hear — and the chat screen's
+    // next message queues behind it. stop() is the documented un-queued
+    // exception in LlamaEngine precisely for this.
+    stopEngineRef.current?.();
     router.back();
   };
 
-  const { phase, problem } = state;
-  const userLine = state.heard && phase !== 'hearing' ? state.heard : '';
-  const replyLine = phase === 'listening' || phase === 'hearing' ? '' : state.reply;
-  const statusLine = problem?.message ?? state.status ?? PHASE_LABEL[phase];
-  // Diagnostics are shown whenever something is wrong with listening, and on
-  // demand (long-press the title) otherwise.
-  const diagVisible = showDiag || problem?.kind === 'mic' || (!!state.hint && phase === 'listening');
+  // A transient failure (mic grab, audio glitch, one bad turn) shouldn't end
+  // the session — restart the loop with the conversation so far intact.
+  const retry = () => {
+    aliveRef.current = true;
+    setError(null);
+    setPhase('connecting');
+    void run();
+  };
+
+  useEffect(() => {
+    aliveRef.current = true;
+    // Defer so the loop's first setState isn't synchronous within the effect.
+    const id = setTimeout(() => void run(), 0);
+    return () => {
+      clearTimeout(id);
+      aliveRef.current = false;
+      vadRef.current?.cancel();
+      Tts.stop();
+      stopEngineRef.current?.();
+    };
+    // run once on mount; the conversation loop is controlled by aliveRef.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <View style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
-      <Pressable
-        style={styles.top}
-        onLongPress={() => setShowDiag((v) => !v)}
-        accessibilityHint="Long-press to show microphone diagnostics">
+      <View style={styles.top}>
         <Text style={styles.title}>Live</Text>
-      </Pressable>
+      </View>
 
       <View style={styles.center}>
-        <Pressable
-          onPress={() => session.tap()}
-          accessibilityRole="button"
-          accessibilityLabel={
-            phase === 'speaking' || phase === 'thinking' ? 'Interrupt' : 'Voice orb'
-          }>
-          <LiveOrb phase={ORB[phase]} level={mic.level} />
-        </Pressable>
-
-        <View style={styles.captions}>
-          {userLine ? (
-            <Text style={styles.heard} numberOfLines={3}>
-              {`“${userLine}”`}
-            </Text>
-          ) : null}
-          {replyLine ? (
-            <Text style={styles.reply} numberOfLines={6}>
-              {replyLine}
-            </Text>
-          ) : null}
-          <Text style={[styles.status, problem ? styles.problem : null]} numberOfLines={4}>
-            {statusLine}
-          </Text>
-          {state.hint && !problem ? (
-            <Text style={styles.hint} numberOfLines={3}>
-              {state.hint}
-            </Text>
-          ) : null}
-          {diagVisible ? (
-            <Text style={styles.diag} numberOfLines={3}>
-              {diagLine(state)}
-            </Text>
-          ) : null}
-        </View>
+        <LiveOrb phase={phase} level={mic.level} />
+        <Text style={styles.caption} numberOfLines={4}>
+          {error ?? (caption || CAPTIONS[phase])}
+        </Text>
       </View>
 
       <View style={styles.controls}>
-        {problem?.kind === 'permission' ? (
-          <Action
-            label="Open settings"
-            icon="settings-outline"
-            color={colors.primary}
-            iconColor={colors.onPrimary}
-            onPress={() => void Linking.openSettings()}
-            styles={styles}
-          />
+        {phase === 'error' ? (
+          <View style={styles.controlCol}>
+            <Touchable
+              style={styles.retryBtn}
+              onPress={retry}
+              accessibilityRole="button"
+              accessibilityLabel="Retry live conversation">
+              <Ionicons name="refresh-outline" size={26} color={colors.onPrimary} />
+            </Touchable>
+            <Text style={styles.endLabel}>Retry</Text>
+          </View>
         ) : null}
-        {problem?.kind === 'mic' ? (
-          <Action
-            label="Restart mic"
-            icon="mic-outline"
-            color={colors.primary}
-            iconColor={colors.onPrimary}
-            onPress={() => void session.restartMic()}
-            styles={styles}
-          />
-        ) : null}
-        {problem && problem.kind !== 'no-model' && problem.kind !== 'mic' ? (
-          <Action
-            label="Retry"
-            icon="refresh-outline"
-            color={colors.primary}
-            iconColor={colors.onPrimary}
-            onPress={() => session.retry()}
-            styles={styles}
-          />
-        ) : null}
-        <Action
-          label="End"
-          icon="close-outline"
-          color={colors.danger}
-          iconColor={colors.onPrimary}
-          onPress={exit}
-          styles={styles}
-        />
+        <View style={styles.controlCol}>
+          <Touchable
+            style={styles.endBtn}
+            onPress={exit}
+            accessibilityRole="button"
+            accessibilityLabel="End live conversation">
+            <Ionicons name="close-outline" size={28} color={colors.onPrimary} />
+          </Touchable>
+          <Text style={styles.endLabel}>End</Text>
+        </View>
       </View>
-    </View>
-  );
-}
-
-function Action({
-  label,
-  icon,
-  color,
-  iconColor,
-  onPress,
-  styles,
-}: {
-  label: string;
-  icon: keyof typeof Ionicons.glyphMap;
-  color: string;
-  iconColor: string;
-  onPress: () => void;
-  styles: ReturnType<typeof createStyles>;
-}) {
-  return (
-    <View style={styles.controlCol}>
-      <Touchable
-        style={[styles.actionBtn, { backgroundColor: color }]}
-        onPress={onPress}
-        accessibilityRole="button"
-        accessibilityLabel={label}>
-        <Ionicons name={icon} size={26} color={iconColor} />
-      </Touchable>
-      <Text style={styles.actionLabel}>{label}</Text>
     </View>
   );
 }
@@ -199,43 +302,39 @@ function Action({
 const createStyles = (colors: Colors) =>
   StyleSheet.create({
     root: { flex: 1, backgroundColor: colors.bg, alignItems: 'center' },
-    top: { paddingVertical: 12, paddingHorizontal: 24 },
+    top: { paddingVertical: 12 },
     title: { color: colors.text, fontSize: 16, fontWeight: '700' },
-    center: {
-      flex: 1,
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 32,
-      paddingHorizontal: 28,
-      alignSelf: 'stretch',
-    },
-    captions: { alignItems: 'center', gap: 10, minHeight: 120, alignSelf: 'stretch' },
-    heard: {
+    center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 40, paddingHorizontal: 32 },
+    caption: {
       color: colors.textSecondary,
-      fontSize: 15,
-      lineHeight: 21,
+      fontSize: 17,
+      lineHeight: 24,
       textAlign: 'center',
-      fontStyle: 'italic',
+      minHeight: 72,
     },
-    reply: { color: colors.text, fontSize: 18, lineHeight: 25, textAlign: 'center' },
-    status: { color: colors.textSecondary, fontSize: 15, lineHeight: 21, textAlign: 'center' },
-    problem: { color: colors.danger },
-    hint: { color: colors.warn, fontSize: 14, lineHeight: 20, textAlign: 'center' },
-    diag: { color: colors.textFaint, fontSize: 11, lineHeight: 15, textAlign: 'center' },
     controls: {
       flexDirection: 'row',
       alignItems: 'flex-start',
       justifyContent: 'center',
-      gap: 32,
+      gap: 40,
       paddingBottom: 24,
     },
     controlCol: { alignItems: 'center', gap: 8 },
-    actionBtn: {
+    endBtn: {
       width: 64,
       height: 64,
       borderRadius: 32,
+      backgroundColor: colors.danger,
       alignItems: 'center',
       justifyContent: 'center',
     },
-    actionLabel: { color: colors.textSecondary, fontSize: 13 },
+    retryBtn: {
+      width: 64,
+      height: 64,
+      borderRadius: 32,
+      backgroundColor: colors.primary,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    endLabel: { color: colors.textSecondary, fontSize: 13 },
   });

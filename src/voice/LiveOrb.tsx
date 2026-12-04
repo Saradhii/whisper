@@ -56,6 +56,17 @@ const LABELS: Record<OrbPhase, string> = {
   error: 'Live conversation stopped',
 };
 
+/**
+ * Map the recorder's amplitude onto the orb's input range.
+ *
+ * `currentAmplitude()` is already `min(1, rms * 4)` — the linearly-scaled RMS.
+ * Raising it to 0.7 spends the orb's range on speech instead of on the quiet
+ * half of the scale; feed it raw otherwise and the dots barely move at
+ * conversational volume. Attack/release smoothing already happens on the UI
+ * thread inside the orb, so nothing is smoothed here.
+ */
+export const orbLevel = (amp: number): number => (amp > 0 ? amp ** 0.7 : 0);
+
 const SIZE = 260;
 
 /** The 64-dot design scaled to 260 spreads its dots faster than it grows

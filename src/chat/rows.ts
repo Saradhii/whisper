@@ -9,7 +9,6 @@
 // array, so the interesting cases are pinned by tests.
 import type { ChatMessage } from '@/src/engines/types';
 import type { StoredMessage } from './store';
-import type { ReplyTiming } from './timing';
 
 export type ToolStatus = 'running' | 'done' | 'denied' | 'error';
 
@@ -22,10 +21,6 @@ export type UiMessage = ChatMessage & {
   /** An Allow/Deny card awaiting the user. */
   confirm?: { name: string; label: string };
   error?: boolean;
-  /** User rows: when it was sent (epoch ms). */
-  at?: number;
-  /** The reply row that closes a turn: how long the turn took. */
-  timing?: ReplyTiming;
 };
 
 /** Rows that are agent machinery, not conversation: never sent back to the
@@ -151,28 +146,6 @@ export function toStored(m: UiMessage): StoredMessage[] {
         : {}),
       ...(m.plan ? { plan: m.plan } : {}),
       ...(m.error ? { error: true } : {}),
-      ...(m.at !== undefined ? { at: m.at } : {}),
-      ...(m.timing ? { timing: m.timing } : {}),
     },
   ];
-}
-
-/**
- * Stamp a finished turn's latency onto the row that reads as its reply: the
- * last prose (or error) row after the turn's user message. Tool chips, plan
- * steps and confirmation cards are skipped — the timing belongs under the
- * words the user reads, which is where the meta line is drawn. A turn that
- * produced no such row (stopped before any token) is left unchanged.
- */
-export function stampTiming(prev: UiMessage[], timing: ReplyTiming): UiMessage[] {
-  for (let i = prev.length - 1; i >= 0; i--) {
-    const m = prev[i]!;
-    if (m.role === 'user') return prev;
-    if (m.role === 'assistant' && !m.tool && !m.plan && !m.confirm) {
-      const next = [...prev];
-      next[i] = { ...m, timing };
-      return next;
-    }
-  }
-  return prev;
 }

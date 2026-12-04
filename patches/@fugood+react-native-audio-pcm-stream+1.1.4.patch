@@ -1,5 +1,5 @@
 diff --git a/node_modules/@fugood/react-native-audio-pcm-stream/android/src/main/java/com/imxiqi/rnliveaudiostream/RNLiveAudioStreamModule.java b/node_modules/@fugood/react-native-audio-pcm-stream/android/src/main/java/com/imxiqi/rnliveaudiostream/RNLiveAudioStreamModule.java
-index 6d7d17d..8a212a4 100644
+index 6d7d17d..65f768a 100644
 --- a/node_modules/@fugood/react-native-audio-pcm-stream/android/src/main/java/com/imxiqi/rnliveaudiostream/RNLiveAudioStreamModule.java
 +++ b/node_modules/@fugood/react-native-audio-pcm-stream/android/src/main/java/com/imxiqi/rnliveaudiostream/RNLiveAudioStreamModule.java
 @@ -28,6 +28,8 @@ public class RNLiveAudioStreamModule extends ReactContextBaseJavaModule {
@@ -53,11 +53,13 @@ index 6d7d17d..8a212a4 100644
  
          if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
              promise.reject("AudioRecord initialization failed");
-@@ -89,31 +117,94 @@ public class RNLiveAudioStreamModule extends ReactContextBaseJavaModule {
+@@ -89,18 +117,28 @@ public class RNLiveAudioStreamModule extends ReactContextBaseJavaModule {
      public void start() {
          if (recorder == null || isRecording) return;
          isRecording = true;
 -        recorder.startRecording();
+-
+-        Thread recordingThread = new Thread(new Runnable() {
 +        // The thread owns THIS recorder instance and THIS session flag. The
 +        // shared fields must not be touched from the thread: by the time it
 +        // wakes from a blocking read() after stop(), a new session may already
@@ -65,91 +67,35 @@ index 6d7d17d..8a212a4 100644
 +        // here crashed the process (NPE / read-after-release SIGABRT).
 +        final AudioRecord rec = recorder;
 +        final int bufSize = bufferSize;
-+        final DeviceEventManagerModule.RCTDeviceEventEmitter emitter = eventEmitter;
 +        final java.util.concurrent.atomic.AtomicBoolean active =
 +            new java.util.concurrent.atomic.AtomicBoolean(true);
 +        sessionActive = active;
++        rec.startRecording();
 +
-+        // start() is fire-and-forget from JS, so a failure here used to be
-+        // invisible: JS waited for 'data' events that never came. Report it
-+        // on a separate event the JS layer listens for.
-+        try {
-+            rec.startRecording();
-+        } catch (Exception e) {
-+            Log.w("RNLiveAudioStream", "startRecording failed", e);
-+        }
-+        if (rec.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
-+            active.set(false);
-+            sessionActive = null;
-+            recorder = null;
-+            isRecording = false;
-+            try {
-+                rec.release();
-+            } catch (Exception ignored) {}
-+            emitter.emit("RNLiveAudioStreamError", "start_failed");
-+            return;
-+        }
- 
--        Thread recordingThread = new Thread(new Runnable() {
 +        recordingThread = new Thread(new Runnable() {
              public void run() {
                  try {
                      int bytesRead;
                      int count = 0;
-+                    String lastStatus = null;
                      String base64Data;
 -                    byte[] buffer = new byte[bufferSize];
--
++                    byte[] buffer = new byte[bufSize];
+ 
 -                    while (isRecording) {
 -                        bytesRead = recorder.read(buffer, 0, buffer.length);
-+                    byte[] buffer = new byte[bufSize];
-+
 +                    while (active.get()) {
 +                        bytesRead = rec.read(buffer, 0, buffer.length);
-+
-+                        if (bytesRead < 0) {
-+                            // ERROR_INVALID_OPERATION / ERROR_DEAD_OBJECT etc.
-+                            // Looping on it spun a core and delivered nothing;
-+                            // surface it and end this session instead.
-+                            if (active.get()) {
-+                                emitter.emit("RNLiveAudioStreamError", "read_failed:" + bytesRead);
-+                            }
-+                            break;
-+                        }
  
                          // skip first 2 buffers to eliminate "click sound"
                          if (bytesRead > 0 && ++count > 2) {
--                            base64Data = Base64.encodeToString(buffer, Base64.NO_WRAP);
--                            eventEmitter.emit("data", base64Data);
-+                            // Only the bytes actually read: a short read used to
-+                            // ship the previous buffer's stale tail as well.
-+                            base64Data = Base64.encodeToString(buffer, 0, bytesRead, Base64.NO_WRAP);
-+                            emitter.emit("data", base64Data);
-+                        }
-+
-+                        // Android zero-fills a capture the audio policy has
-+                        // silenced while the stream keeps flowing. Tell JS so
-+                        // it can say so instead of calling it a quiet room.
-+                        if (android.os.Build.VERSION.SDK_INT >= 29 && (count == 12 || count % 125 == 0)) {
-+                            String status = "active";
-+                            try {
-+                                android.media.AudioRecordingConfiguration conf =
-+                                    rec.getActiveRecordingConfiguration();
-+                                if (conf != null && conf.isClientSilenced()) status = "silenced";
-+                            } catch (Exception ignored) {}
-+                            if (!status.equals(lastStatus)) {
-+                                lastStatus = status;
-+                                emitter.emit("RNLiveAudioStreamStatus", status);
-+                            }
+@@ -108,12 +146,13 @@ public class RNLiveAudioStreamModule extends ReactContextBaseJavaModule {
+                             eventEmitter.emit("data", base64Data);
                          }
                      }
 -                    recorder.stop();
 +                    rec.stop();
                  } catch (Exception e) {
                      e.printStackTrace();
-+                    if (active.get()) {
-+                        emitter.emit("RNLiveAudioStreamError", "exception:" + e.getMessage());
-+                    }
                  } finally {
 -                    recorder.release();
 -                    recorder = null;
@@ -159,7 +105,7 @@ index 6d7d17d..8a212a4 100644
                  }
              }
          });
-@@ -124,5 +215,32 @@ public class RNLiveAudioStreamModule extends ReactContextBaseJavaModule {
+@@ -124,5 +163,24 @@ public class RNLiveAudioStreamModule extends ReactContextBaseJavaModule {
      @ReactMethod
      public void stop() {
          isRecording = false;
@@ -174,15 +120,7 @@ index 6d7d17d..8a212a4 100644
 +        // is short; on timeout the thread still only touches its own recorder.
 +        Thread t = recordingThread;
 +        recordingThread = null;
-+        // A recorder that was init()ed but never started has no thread to
-+        // release it; release it here rather than leaking it to the GC.
-+        AudioRecord idle = (t == null) ? recorder : null;
 +        recorder = null;
-+        if (idle != null) {
-+            try {
-+                idle.release();
-+            } catch (Exception ignored) {}
-+        }
 +        if (t != null) {
 +            try {
 +                t.join(1000);

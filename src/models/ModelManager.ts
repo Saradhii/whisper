@@ -60,10 +60,6 @@ export type ModelStatus = {
   progress: number; // 0..1 while downloading/paused
   bytesWritten: number;
   bytesTotal: number; // 0 when unknown (custom models)
-  /** Smoothed transfer rate while downloading, bytes/second (0 = not yet known). */
-  bytesPerSec?: number;
-  /** Set while waiting to retry after a dropped connection: the attempt number. */
-  retrying?: number;
 };
 
 export type VerifyState = 'pass' | 'fail' | 'pending' | 'unverified';
@@ -102,7 +98,6 @@ const running = new Set<string>();
 /** Detach whatever run is in flight for `id` and return its native handle. */
 function detachRun(id: string): FileSystem.DownloadResumable | undefined {
   runs.set(id, (runs.get(id) ?? 0) + 1);
-  speed.delete(id);
   running.delete(id);
   const resumable = inFlight.get(id);
   inFlight.delete(id);
@@ -308,19 +303,13 @@ async function validateGguf(path: string, filename: string): Promise<void> {
   }).catch(() => null);
   if (head !== GGUF_MAGIC_B64) {
     await FileSystem.deleteAsync(path, { idempotent: true });
-    throw new PermanentDownloadError(
+    throw new Error(
       `${filename} downloaded but isn't a valid model file (the server may have returned an error page). Please try again.`,
     );
   }
 }
 
-function setDownloading(
-  id: string,
-  progress: number,
-  bytesWritten: number,
-  bytesTotal: number,
-  retrying?: number,
-) {
+function setDownloading(id: string, progress: number, bytesWritten: number, bytesTotal: number) {
   statuses.set(id, {
     installed: false,
     downloading: true,
@@ -328,42 +317,8 @@ function setDownloading(
     progress,
     bytesWritten,
     bytesTotal,
-    bytesPerSec: trackSpeed(id, bytesWritten),
-    ...(retrying ? { retrying } : {}),
   });
 }
-
-// --- transfer rate, for "8.4 MB/s · 2 min left" ---
-// Sampled at most every half second and smoothed, so the figure is readable
-// rather than jittering with every progress event. Reset whenever a run starts
-// or stops, so a resumed download never reports the bytes already on disk as
-// having arrived in its first half second.
-const speed = new Map<string, { t: number; bytes: number; bps: number }>();
-function trackSpeed(id: string, bytes: number): number {
-  const now = Date.now();
-  const s = speed.get(id);
-  if (!s || bytes < s.bytes) {
-    speed.set(id, { t: now, bytes, bps: 0 });
-    return 0;
-  }
-  const dt = (now - s.t) / 1000;
-  if (dt < 0.5) return s.bps;
-  const instant = (bytes - s.bytes) / dt;
-  const bps = s.bps > 0 ? s.bps * 0.7 + instant * 0.3 : instant;
-  speed.set(id, { t: now, bytes, bps });
-  return bps;
-}
-
-/**
- * A failure retrying cannot fix: no space, an HTTP error status, or bytes that
- * are not a model. Anything else — a dropped connection, a transfer torn down
- * underneath us, a socket timeout — is retried automatically (RETRY_DELAYS_MS),
- * resuming from the bytes already on disk, before the row falls back to
- * "Paused · tap Resume".
- */
-class PermanentDownloadError extends Error {}
-const RETRY_DELAYS_MS = [2_000, 5_000, 15_000];
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // Progress events arrive many times a second; every emit() re-renders every
 // subscribed screen. Coalesce to ~4 fps — plenty for a progress bar.
@@ -392,7 +347,6 @@ export async function download(spec: ModelSpec): Promise<void> {
 
   const run = (runs.get(spec.id) ?? 0) + 1;
   runs.set(spec.id, run);
-  speed.delete(spec.id);
   running.add(spec.id);
   /** False once Pause/Cancel (or a newer run) has taken this download over. */
   const live = () => runs.get(spec.id) === run;
@@ -410,7 +364,7 @@ export async function download(spec: ModelSpec): Promise<void> {
       const free = await FileSystem.getFreeDiskStorageAsync().catch(() => null);
       const needed = spec.sizeBytes - already + 500 * 1024 * 1024; // keep 500 MB headroom
       if (free != null && free < needed) {
-        throw new PermanentDownloadError(
+        throw new Error(
           `Not enough storage: this model needs ${formatBytes(spec.sizeBytes - already)} more, but only ${formatBytes(free)} is free. Delete another model or free up space first.`,
         );
       }
@@ -424,102 +378,69 @@ export async function download(spec: ModelSpec): Promise<void> {
       await persist();
     }
 
-    /** Every missing file, in order. True when all are on disk; undefined
-     *  when Pause/Cancel took the run over. Throws on failure. */
-    const fetchAll = async (): Promise<true | undefined> => {
-      let done = 0;
-      for (let i = 0; i < spec.files.length; i++) {
-        const file = spec.files[i]!;
-        const finalPath = MODELS_DIR + file.filename;
-        const partPath = finalPath + '.part';
-        const finalInfo = await FileSystem.getInfoAsync(finalPath);
-        if (finalInfo.exists) {
-          done += finalInfo.size ?? 0;
-          continue;
-        }
+    for (let i = 0; i < spec.files.length; i++) {
+      const file = spec.files[i]!;
+      const finalPath = MODELS_DIR + file.filename;
+      const partPath = finalPath + '.part';
+      if ((await FileSystem.getInfoAsync(finalPath)).exists) continue;
 
-        // Resume from existing .part bytes. On Android, resumeData is the byte
-        // offset sent as a Range header and the file is opened in append mode.
-        // iOS resumeData is an opaque NSURLSession blob we can't synthesize, so
-        // iOS restarts the file.
-        const partInfo = await FileSystem.getInfoAsync(partPath);
-        let resumeFrom = 0;
-        if (partInfo.exists && (partInfo.size ?? 0) > 0) {
-          if (Platform.OS === 'android') {
-            resumeFrom = partInfo.size ?? 0;
-          } else {
-            await FileSystem.deleteAsync(partPath, { idempotent: true });
-          }
-        }
-        if (!live()) return;
-
-        const resumable = FileSystem.createDownloadResumable(
-          file.url,
-          partPath,
-          {},
-          ({ totalBytesWritten, totalBytesExpectedToWrite }) => {
-            if (!live()) return; // a late event from a run that was paused/cancelled
-            const fileProgress =
-              totalBytesExpectedToWrite > 0 ? totalBytesWritten / totalBytesExpectedToWrite : 0;
-            // `done` counts files already finished, so a two-file (vision) model
-            // reports bytes against its whole size instead of restarting at 0.
-            setDownloading(
-              spec.id,
-              (i + fileProgress) / spec.files.length,
-              done + totalBytesWritten,
-              spec.sizeBytes > 0 ? spec.sizeBytes : done + totalBytesExpectedToWrite,
-            );
-            emitProgress(spec.id);
-          },
-          resumeFrom > 0 ? String(resumeFrom) : undefined,
-        );
-        inFlight.set(spec.id, resumable);
-
-        const result = resumeFrom > 0 ? await resumable.resumeAsync() : await resumable.downloadAsync();
-        if (!live()) return;
-        inFlight.delete(spec.id);
-        // No result without a pause/cancel of ours: the transfer was torn down
-        // underneath us. Treated as an interruption, like any network failure.
-        if (!result) throw new Error(`The download of ${file.filename} was interrupted.`);
-        if (resumeFrom > 0 && result.status === 200) {
-          // Server ignored the Range request and re-sent the whole file, which
-          // got APPENDED to the partial — the .part is now corrupt. Scrap it.
+      // Resume from existing .part bytes. On Android, resumeData is the byte
+      // offset sent as a Range header and the file is opened in append mode.
+      // iOS resumeData is an opaque NSURLSession blob we can't synthesize, so
+      // iOS restarts the file.
+      const partInfo = await FileSystem.getInfoAsync(partPath);
+      let resumeFrom = 0;
+      if (partInfo.exists && (partInfo.size ?? 0) > 0) {
+        if (Platform.OS === 'android') {
+          resumeFrom = partInfo.size ?? 0;
+        } else {
           await FileSystem.deleteAsync(partPath, { idempotent: true });
-          throw new Error(
-            `The server restarted ${file.filename} from the beginning; the partial file was discarded. Please try again.`,
+        }
+      }
+      if (!live()) return;
+
+      const resumable = FileSystem.createDownloadResumable(
+        file.url,
+        partPath,
+        {},
+        ({ totalBytesWritten, totalBytesExpectedToWrite }) => {
+          if (!live()) return; // a late event from a run that was paused/cancelled
+          const fileProgress =
+            totalBytesExpectedToWrite > 0 ? totalBytesWritten / totalBytesExpectedToWrite : 0;
+          setDownloading(
+            spec.id,
+            (i + fileProgress) / spec.files.length,
+            totalBytesWritten,
+            spec.sizeBytes > 0 ? spec.sizeBytes : totalBytesExpectedToWrite,
           );
-        }
-        if (result.status !== 200 && result.status !== 206) {
-          // An error page, not model bytes: never keep it as a partial.
-          await FileSystem.deleteAsync(partPath, { idempotent: true });
-          throw new PermanentDownloadError(`Download failed for ${file.filename} (HTTP ${result.status}).`);
-        }
-        await validateGguf(partPath, file.filename);
-        await FileSystem.moveAsync({ from: partPath, to: finalPath });
-        done += (await FileSystem.getInfoAsync(finalPath).then((f) => (f.exists ? f.size : 0)).catch(() => 0)) ?? 0;
-        if (!live()) return;
-      }
-      return true;
-    };
+          emitProgress(spec.id);
+        },
+        resumeFrom > 0 ? String(resumeFrom) : undefined,
+      );
+      inFlight.set(spec.id, resumable);
 
-    // A dropped connection is retried, resuming from the bytes on disk, before
-    // the failure reaches the user. The row keeps showing progress meanwhile,
-    // with "Connection dropped — retrying" in place of the speed.
-    for (let attempt = 0; ; attempt++) {
-      try {
-        if (!(await fetchAll())) return;
-        break;
-      } catch (e) {
-        if (!live() || e instanceof PermanentDownloadError || attempt >= RETRY_DELAYS_MS.length) {
-          throw e;
-        }
-        const cur = getStatus(spec.id);
-        setDownloading(spec.id, cur.progress, cur.bytesWritten, cur.bytesTotal, attempt + 1);
-        emit();
-        await sleep(RETRY_DELAYS_MS[attempt]!);
-        if (!live()) return;
-        speed.delete(spec.id);
+      const result = resumeFrom > 0 ? await resumable.resumeAsync() : await resumable.downloadAsync();
+      if (!live()) return;
+      inFlight.delete(spec.id);
+      // No result without a pause/cancel of ours: the transfer was torn down
+      // underneath us. Treated as an interruption, like any network failure.
+      if (!result) throw new Error(`The download of ${file.filename} was interrupted.`);
+      if (resumeFrom > 0 && result.status === 200) {
+        // Server ignored the Range request and re-sent the whole file, which
+        // got APPENDED to the partial — the .part is now corrupt. Scrap it.
+        await FileSystem.deleteAsync(partPath, { idempotent: true });
+        throw new Error(
+          `The server restarted ${file.filename} from the beginning; the partial file was discarded. Please try again.`,
+        );
       }
+      if (result.status !== 200 && result.status !== 206) {
+        // An error page, not model bytes: never keep it as a partial.
+        await FileSystem.deleteAsync(partPath, { idempotent: true });
+        throw new Error(`Download failed for ${file.filename} (HTTP ${result.status}).`);
+      }
+      await validateGguf(partPath, file.filename);
+      await FileSystem.moveAsync({ from: partPath, to: finalPath });
+      if (!live()) return;
     }
 
     running.delete(spec.id);

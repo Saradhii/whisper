@@ -170,13 +170,7 @@ export const MULTISTEP_SCENARIOS = scenarios([
     },
     turns: [
       {
-        // Not the observed wording ("What's on my calendar this week?"): that
-        // single ask now ends planning after the first successful read
-        // (list_calendar_events is `terminal`, see loop.ts endsPlanning), so
-        // the repeat can no longer be decided at all. Suppression still guards
-        // every request that is not a single ask, so this one carries an "and"
-        // to keep the loop planning and the guard exercised.
-        user: "Check my calendar and tell me what's on this week",
+        user: "What's on my calendar this week?",
         expect: {
           calls: [
             { name: 'list_calendar_events', args: { start: '2026-08-12', end: '2026-08-18' } },
@@ -206,11 +200,7 @@ export const MULTISTEP_SCENARIOS = scenarios([
     now: '2026-08-10T22:30',
     turns: [
       {
-        // The comma keeps the loop planning after the alarm is set: the bare
-        // "Set an alarm for 7 tomorrow morning" now ends planning on success
-        // (set_alarm is `terminal`), which removes the observed repeat for
-        // that shape but leaves it live for any request that is not one ask.
-        user: 'Set an alarm for 7 tomorrow morning, I have an early flight',
+        user: 'Set an alarm for 7 tomorrow morning',
         // One card. A second card means the repeat reached the tool.
         confirmations: [true],
         expect: {
@@ -241,8 +231,7 @@ export const MULTISTEP_SCENARIOS = scenarios([
     },
     turns: [
       {
-        // Joined for the same reason as repeat-calendar-read above.
-        user: "Check my calendar and tell me what's on this week",
+        user: "What's on my calendar this week?",
         expect: {
           calls: [
             { name: 'list_calendar_events', args: { start: '2026-08-12', end: '2026-08-18' } },

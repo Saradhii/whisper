@@ -16,25 +16,6 @@ describe('TOOL_DEFS registry', () => {
     expect(() => JSON.stringify(schema)).not.toThrow();
   });
 
-  it('marks exactly the tools whose result never feeds another call as terminal', () => {
-    // `terminal` lets the loop skip a planning generation, and a wrong `true`
-    // drops the second step of a chain silently. Pinned so that flipping one is
-    // a decision someone has to make here, with the reasoning in toolDefs.ts.
-    const terminal = entries.filter(([, d]) => 'terminal' in d && d.terminal).map(([n]) => n);
-    expect(terminal.sort()).toEqual(
-      [
-        'compose_email', 'compose_sms', 'create_calendar_event', 'dial_number',
-        'get_battery', 'list_calendar_events', 'open_maps', 'open_url',
-        'schedule_reminder', 'search_phone_media', 'set_alarm', 'set_brightness',
-        'toggle_torch', 'write_clipboard',
-      ].sort(),
-    );
-    // The lookups that feed a next call must never be terminal.
-    for (const n of ['search_contacts', 'web_search', 'web_fetch', 'get_location', 'read_clipboard']) {
-      expect(terminal, n).not.toContain(n);
-    }
-  });
-
   it('declares transformed params by their INPUT type (what the model sends)', () => {
     const schema = paramsToJsonSchema(TOOL_DEFS.create_calendar_event.params) as {
       properties: Record<string, { type?: string }>;

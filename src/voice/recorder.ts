@@ -1,81 +1,84 @@
-// Push-to-talk recording for the chat composer's dictation button: collects
-// mic frames between startRecording() and stopRecording() and hands back one
-// 16 kHz mono Int16 buffer for whisper. Built on mic.ts, the single owner of
-// the microphone (shared with live mode), so the two can never fight over the
-// native recorder.
-import { createMicMonitor, type MicHealth, type MicMonitor } from './micHealth';
-import { openMic, MIC_SAMPLE_RATE, type MicError, type MicSession } from './mic';
-import { concatPcm, durationMs, frameLevel, levelToUnit } from './pcm';
+// Mic capture for speech-to-text. @fugood/react-native-audio-pcm-stream is a
+// STREAMING module: it emits base64 16-bit PCM chunks via the 'data' event and
+// its stop() returns void and writes NO file (the published .d.ts claiming
+// stop(): Promise<string> + a wavFile output is wrong — verified against the
+// native source). So we accumulate the chunks ourselves, expose a live
+// amplitude for the waveform UI, and produce a Float32 buffer for whisper.rn's
+// transcribeData (16 kHz mono, the format whisper wants — no file, no
+// transcoding).
+import AudioRecord from '@fugood/react-native-audio-pcm-stream';
+import { Buffer } from 'buffer';
 
-let session: MicSession | null = null;
+let recording = false;
 let chunks: Int16Array[] = [];
-let level = 0; // 0..1, most recent frame, for the waveform
-let monitor: MicMonitor | null = null;
-let lastError: MicError | null = null;
-let starting: Promise<void> | null = null;
+let subscription: { remove: () => void } | null = null;
+let amplitude = 0; // 0..1 RMS of the most recent chunk, for the waveform
+
+function onData(base64: string): void {
+  const bytes = Buffer.from(base64, 'base64');
+  // Interpret the bytes as little-endian Int16 PCM. RN targets (iOS/Android) are
+  // all little-endian ARM, so an Int16 view over the raw bytes is correct — and
+  // one native slice+view is far cheaper than readInt16LE per sample (these
+  // chunks arrive many times a second). slice() copies out of Buffer's shared
+  // pool into a fresh, 2-byte-aligned buffer we own.
+  const evenBytes = bytes.byteLength & ~1;
+  const samples = new Int16Array(
+    bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + evenBytes),
+  );
+  chunks.push(samples);
+
+  // RMS amplitude of this chunk, normalized to ~0..1 for the waveform.
+  let sumSq = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const v = samples[i]! / 32768;
+    sumSq += v * v;
+  }
+  amplitude = samples.length ? Math.min(1, Math.sqrt(sumSq / samples.length) * 4) : 0;
+}
 
 /** Begin recording. No-op if already recording. Rejects if the mic can't be
- *  opened — callers must surface that instead of recording silence. */
-export function startRecording(): Promise<void> {
-  if (session) return Promise.resolve();
-  if (starting) return starting;
-  starting = doStart().finally(() => {
-    starting = null;
-  });
-  return starting;
-}
-
-async function doStart(): Promise<void> {
+ *  initialized — callers must surface that instead of listening to silence. */
+export async function startRecording(): Promise<void> {
+  if (recording) return;
   chunks = [];
-  level = 0;
-  lastError = null;
-  monitor = createMicMonitor(Date.now());
-  const m = monitor;
-  session = await openMic({
-    onFrame: (pcm) => {
-      const { db, maxAbs } = frameLevel(pcm);
-      m.frame(Date.now(), durationMs(pcm.length, MIC_SAMPLE_RATE), maxAbs);
-      level = levelToUnit(db);
-      chunks.push(pcm);
-    },
-    onError: (e) => {
-      lastError = e;
-      session = null;
-    },
-    onSilenced: (s) => m.nativeSilenced(s),
-  }).catch((e: unknown) => {
-    monitor = null;
-    throw e;
+  amplitude = 0;
+  await AudioRecord.init({
+    sampleRate: 16000,
+    channels: 1,
+    bitsPerSample: 16,
+    audioSource: 6, // Android VOICE_RECOGNITION — tuned for speech
+    wavFile: '', // unused by this streaming lib; we accumulate PCM ourselves
   });
+  subscription = AudioRecord.on('data', onData);
+  AudioRecord.start();
+  recording = true;
 }
 
-/** Current mic level (0..1), sampled by the waveform on an interval. */
+/** Current mic amplitude (0..1), sampled by the waveform on an interval. */
 export function currentAmplitude(): number {
-  return session ? level : 0;
+  return recording ? amplitude : 0;
 }
 
-export type RecordingResult = {
-  /** Mono Int16 PCM at 16 kHz, or null if nothing was captured. */
-  pcm: Int16Array | null;
-  /** What the mic did during the recording, for an honest error message. */
-  health: MicHealth;
-  error: MicError | null;
-};
-
-/** Stop recording and return what was captured plus the mic's health. */
-export function stopRecordingDetailed(): RecordingResult {
-  const health = monitor?.assess(Date.now()) ?? 'no-frames';
-  const error = lastError;
-  session?.stop();
-  session = null;
-  monitor = null;
-  const pcm = chunks.length ? concatPcm(chunks) : null;
-  chunks = [];
-  level = 0;
-  return { pcm: pcm && pcm.length ? pcm : null, health, error };
-}
-
-/** Stop recording and return the captured audio (null if none). */
+/**
+ * Stop recording and return the captured audio as one mono Int16Array at
+ * 16 kHz (ready to wrap in a WAV for whisper), or null if nothing was
+ * captured.
+ */
 export function stopRecording(): Int16Array | null {
-  return stopRecordingDetailed().pcm;
+  if (!recording) return null;
+  recording = false;
+  AudioRecord.stop();
+  subscription?.remove();
+  subscription = null;
+
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  if (!total) return null;
+  const out = new Int16Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.length;
+  }
+  chunks = [];
+  return out;
 }

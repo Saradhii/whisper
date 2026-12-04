@@ -22,13 +22,9 @@ import type {
 import * as Recorder from './eval/recorder';
 import { divergence, promptSize } from './eval/promptSize';
 import { buildToolGrammar, parseDecision } from './grammar';
-import { TOP_RESULT_MARK } from './parse';
 import { skipsPlanning } from './fastPath';
-import { routeTools } from './toolRouter';
-import { isSingleIntent, requestsAction } from './singleIntent';
-import { agentPrefix, answerNote, chatPrefix, planInstruction, turnReference } from './prompt';
+import { agentPrefix, answerNote, planInstruction, turnReference } from './prompt';
 import * as Trace from './trace';
-import { setDayClock } from './toolDefs';
 import { InvalidArguments, type AnyTool } from './types';
 
 /** Planning turns per message. A chain that needs more than "look something up,
@@ -166,9 +162,6 @@ type Outcome =
   /** The decision was unusable (unknown tool); let the planner try again. */
   | 'rejected';
 
-/** How a call that reached the tool (or the confirmation card) settled. */
-type CallStatus = 'done' | 'denied' | 'error';
-
 /** Order-independent identity for a call, so `{a,b}` and `{b,a}` are one call. */
 function signature(name: string, args: Record<string, unknown>): string {
   const stable = (v: unknown): string => {
@@ -232,62 +225,6 @@ function tailLabel(prompt: AgentMessage[]): string {
   );
 }
 
-/**
- * The prompt of the FIRST generation `runAgent` will run for `history` — the
- * planning prompt, or the answer prompt on a fast-pathed turn — rendered by
- * the same pieces the loop uses (pinned by loop.test.ts).
- *
- * Exists for speculative prefill while the user is still typing: the composer
- * prewarms this for the current draft, so when send is tapped the whole
- * opening prompt is usually already in the KV cache and the first generation
- * starts decoding instead of evaluating ~250 tokens. llama.cpp's reuse is a
- * longest-common-prefix match, so a prewarm for a draft that then changed
- * costs nothing beyond the CPU it used: the turn keeps whatever prefix still
- * matches and evaluates the rest, exactly as it would have anyway.
- */
-/**
- * The tools this turn's planner may choose from — empty when the turn should be
- * answered without planning. A greeting (fastPath.ts) and a request that names
- * no tool domain (toolRouter.ts) both skip it. Shared by openingPrompt and
- * runAgent so the speculative prefill renders exactly the turn that will run.
- */
-/** A conversational turn whose agent prefix is not cached: send it behind the
- *  short chat prefix instead — see chatPrefix() in prompt.ts. */
-function coldChat(engine: Pick<Engine, 'prefixCached'> | undefined, tools: AnyTool[]): boolean {
-  return engine?.prefixCached?.(agentPrefix(tools)[0]!.content) === false;
-}
-
-export function planningTools(tools: AnyTool[], history: ChatMessage[]): string[] {
-  const users = history.filter((m) => m.role === 'user').map((m) => m.content);
-  const lastRequest = users[users.length - 1] ?? '';
-  if (skipsPlanning(lastRequest)) return [];
-  return routeTools(
-    lastRequest,
-    tools.map((t) => t.name),
-    users[users.length - 2] ?? '',
-  );
-}
-
-export function openingPrompt(
-  tools: AnyTool[],
-  history: ChatMessage[],
-  now: Date = new Date(),
-  engine?: Pick<Engine, 'prefixCached'>,
-): AgentMessage[] {
-  const lastRequest = [...history].reverse().find((m) => m.role === 'user')?.content ?? '';
-  const prefix = [...agentPrefix(tools), ...history];
-  if (planningTools(tools, history).length === 0) {
-    if (coldChat(engine, tools)) {
-      return [...chatPrefix(), ...history, answerNote({ ran: 0, acted: false, failed: [], denied: [], emptySearch: false })];
-    }
-    return [
-      ...prefix,
-      answerNote({ ran: 0, acted: false, failed: [], denied: [], emptySearch: false }),
-    ];
-  }
-  return [...prefix, turnReference(now, lastRequest), planInstruction([])];
-}
-
 export async function runAgent(
   engine: Engine,
   tools: AnyTool[],
@@ -298,25 +235,14 @@ export async function runAgent(
   // The user's own words, repeated in the turn reference so the decision is
   // made next to the request rather than next to the reference block.
   const lastRequest = [...history].reverse().find((m) => m.role === 'user')?.content ?? '';
-  // Day words in date arguments ("tomorrow", "friday") resolve against the
-  // same instant the reference block's date table is rendered from — see
-  // setDayClock in toolDefs.ts. Overwritten by the next turn, so it is never
-  // stale when a tool runs.
-  setDayClock(now);
   const byName = new Map(tools.map((t) => [t.name, t]));
-  // Only the tools this request names are offered — see toolRouter.ts. The
-  // catalog in the system prompt stays whole (it is the cached prefix); only
-  // the grammar, which costs nothing to vary, is narrowed.
-  const offered = planningTools(tools, history);
-  const grammar = offered.length ? buildToolGrammar(offered) : '';
+  const names = tools.map((t) => t.name);
+  const grammar = buildToolGrammar(names);
 
   // A greeting is not a decision — see fastPath.ts, and the "plan" phase below.
   // Decided here rather than at the loop, because it also decides whether the
   // turn needs a reference block at all.
-  const plans = offered.length > 0;
-  // Whether a terminal tool's success may end planning — see endsPlanning.
-  const singleIntent = isSingleIntent(lastRequest);
-  const asksForAction = requestsAction(lastRequest);
+  const plans = !skipsPlanning(lastRequest);
 
   // THE PROMPT IS APPEND-ONLY FROM HERE DOWN. `messages` is built once and only
   // ever grown; each generation renders it plus ONE trailing instruction. That
@@ -328,7 +254,7 @@ export async function runAgent(
   // is the one turn shape whose whole point is that it costs a single
   // generation. A turn that never plans has no decision for a clock to inform.
   const messages: AgentMessage[] = [
-    ...(!plans && coldChat(engine, tools) ? chatPrefix() : agentPrefix(tools)),
+    ...agentPrefix(tools),
     ...history,
     ...(plans ? [turnReference(now, lastRequest)] : []),
   ];
@@ -351,11 +277,6 @@ export async function runAgent(
   const failures: string[] = []; // error text, so the answer can't invent a result
   const denials: string[] = []; // labels the user refused, so the answer can't claim them
   const outcomes = new Map<string, string>(); // signature -> what the call returned
-  // Pages web_search already read into the prompt (its auto-fetch of the top
-  // result). Llama 3.2 3B re-fetched that same URL in 5 of 5 seeds on the
-  // host: a second network round trip, a second copy of the page and one more
-  // planning step, for nothing it did not already have.
-  const pagesRead = new Set<string>();
   let ran = 0;
   let acted = false; // a tool that CHANGED something succeeded
   // Tokens of tool output already committed to `messages` this turn. Every
@@ -406,12 +327,12 @@ export async function runAgent(
     name: string,
     args: Record<string, unknown>,
     raw: string,
-  ): Promise<{ outcome: Outcome; status?: CallStatus }> => {
+  ): Promise<Outcome> => {
     const tool = byName.get(name);
     if (!tool) {
       Trace.add('warn', `unknown tool: ${name}`);
       record(raw, name, 'that tool does not exist. Use one from the list, or answer.');
-      return { outcome: 'rejected' };
+      return 'rejected';
     }
 
     // --- repeat suppression -------------------------------------------------
@@ -444,23 +365,17 @@ export async function runAgent(
         name,
         `this call was already made and it returned: ${clampResult(outcomes.get(sig) ?? '', MIN_RESULT_TOKENS)}. Do not call it again; answer using that.`,
       );
-      return { outcome: 'exhausted' };
+      return 'exhausted';
     }
     if (prior === 'failed' && used >= 2) {
       Trace.add('warn', `${name} failed twice — not retrying`, { detail: raw });
       record(raw, name, 'this call has already failed twice. Tell the user it did not work.');
-      return { outcome: 'exhausted' };
-    }
-    const url = typeof args.url === 'string' ? args.url.trim() : '';
-    if (name === 'web_fetch' && pagesRead.has(url)) {
-      Trace.add('warn', 'suppressed web_fetch of the page the search already read', { detail: url });
-      record(raw, name, 'that page is the one the search already read for you, above. Answer from it.');
-      return { outcome: 'exhausted' };
+      return 'exhausted';
     }
     if (used >= MAX_CALLS_PER_TOOL) {
       Trace.add('warn', `${name} hit its per-turn call limit`, { detail: raw });
       record(raw, name, 'you have called this tool enough times. Answer with what you have.');
-      return { outcome: 'exhausted' };
+      return 'exhausted';
     }
     callCount.set(name, used + 1);
 
@@ -469,7 +384,7 @@ export async function runAgent(
     // Recorder bookkeeping only. `toolMs` stays 0 for a denial: that time is
     // the user reading a confirmation card, and folding it into the tool budget
     // would make the Phase 2 latency numbers meaningless.
-    let status: CallStatus = 'done';
+    let status: 'done' | 'denied' | 'error' = 'done';
     let toolMs = 0;
     if (tool.requiresConfirmation && !(await confirm(label, name))) {
       onEvent({ type: 'tool', name, label, status: 'denied' });
@@ -484,10 +399,6 @@ export async function runAgent(
       const started = Date.now();
       try {
         result = await tool.run(args);
-        if (result.includes(TOP_RESULT_MARK)) {
-          const read = /^--- (\S+) ---$/m.exec(result)?.[1];
-          if (read) pagesRead.add(read);
-        }
         ran++;
         if (tool.mutates) acted = true;
         spent.set(sig, 'settled');
@@ -517,34 +428,7 @@ export async function runAgent(
     outcomes.set(sig, result);
     Recorder.toolCall(name, args, status, result, toolMs);
     record(raw, name, result);
-    return { outcome: 'acted', status };
-  };
-
-  /**
-   * May this call end planning? Only when re-planning is PROVABLY pointless:
-   *
-   *   - the tool is `terminal` (one success satisfies an ask; its result feeds
-   *     nothing — the per-tool reasoning is in toolDefs.ts),
-   *   - the call SUCCEEDED. A denial must plan again so the planner can choose
-   *     to respond rather than retry; an error must plan again because a retry
-   *     (or a different tool) may still satisfy the request,
-   *   - the request is a single ask (singleIntent.ts — conjunctions, lists, a
-   *     second sentence all keep planning), and
-   *   - for a READ, the request names no action: "email Priya my schedule" is
-   *     one ask whose calendar read is only the first step.
-   *
-   * On exactly that shape the planner's next output is {"respond": true}, a
-   * whole generation (~1-2s) spent to say so. Everything else keeps planning.
-   * This is the same asymmetry as fastPath.ts: a miss costs one generation, a
-   * false skip silently drops the rest of a request — and the answer, being
-   * unconstrained, could then claim it. Note the answer prompt now ends on the
-   * tool result rather than replacing a planning instruction, exactly as on
-   * the 'exhausted' path below; that is new tokens either way, not lost cache.
-   */
-  const endsPlanning = (name: string, status: CallStatus | undefined): boolean => {
-    const tool = byName.get(name);
-    if (!tool?.terminal || status !== 'done' || !singleIntent) return false;
-    return !!tool.mutates || !asksForAction;
+    return 'acted';
   };
 
   /** Plan once, surface the decision, and act on it. Returns false to stop. */
@@ -575,15 +459,7 @@ export async function runAgent(
     }
     if (decision.kind === 'respond') return false;
 
-    const { outcome, status } = await execute(decision.name, decision.arguments, res.text);
-    if (outcome === 'acted' && endsPlanning(decision.name, status)) {
-      Trace.add('plan', 'skipped post-tool planning — terminal tool, single intent', {
-        detail: `${decision.name} :: ${lastRequest}`,
-        ms: 0,
-      });
-      return false;
-    }
-    return outcome !== 'exhausted';
+    return (await execute(decision.name, decision.arguments, res.text)) !== 'exhausted';
   };
 
   // --- plan: constrained decisions, no streaming (the output is control JSON) -
@@ -633,8 +509,7 @@ export async function runAgent(
   // characters and nothing else.
   //
   // The exception is a turn that ended WITHOUT a final {"respond": true}:
-  // repeat suppression returned 'exhausted', MAX_STEPS ran out, or a terminal
-  // tool ended planning (endsPlanning) — the commonest of the three. Then a
+  // repeat suppression returned 'exhausted', or MAX_STEPS ran out. Then a
   // decision and a result sit where the planning prompt had its instruction,
   // and those get evaluated here instead. That is not waste — they are new
   // either way — but it is why a cache log can show the answer phase diverging

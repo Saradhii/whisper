@@ -164,15 +164,8 @@ export function toolPromptReserve(tools: AnyTool[], now: Date = new Date()): num
  * teaching (link-dumping answers, twice in one conversation). At the tools
  * models' nCtx 8192 this still leaves ~4900 tokens of history — about four
  * times the 1280 the 4096-era arithmetic was written against.
- *
- * RAISED from 3286 to 3295 (2026-12-02) for day words in date arguments: each
- * isoDay field now describes itself as `today/tomorrow/weekday/YYYY-MM-DD`,
- * which costs 9 tokens of history once and saves ~9 DECODE tokens per date on
- * every date tool call — "tomorrow" is one token where "2026-08-11" is ten,
- * because Qwen tokenizes digits singly. See isoDay in toolDefs.ts and
- * docs/perf/turn-bench.md for the measured effect.
  */
-export const TOOL_PROMPT_RESERVE = 3295;
+export const TOOL_PROMPT_RESERVE = 3286;
 
 /**
  * Each tool as name + description + argument list (`?` marks optional).
@@ -232,24 +225,9 @@ export function toolCatalog(tools: AnyTool[]): string {
  * would invalidate the cached prefix on every single turn, which is why the
  * wall clock and the relative times live in turnReference() instead.
  */
-/**
- * The display name of the model behind the assistant, so "which model are
- * you?" has a true answer. OBSERVED (2026-12-03, Llama 3.2 3B): with nothing to
- * answer from, the question drew three unrelated tool calls and then a
- * confused reply. Set when an engine is resolved for a model (engines/index.ts);
- * part of the stable prefix, which is per-model anyway.
- */
-let modelName = '';
-export function setAssistantModel(name: string): void {
-  modelName = name;
-}
-
 export function systemPrompt(tools: AnyTool[]): string {
   return [
-    `You are Whisper, a helpful assistant running fully on the user's phone.` +
-      (modelName
-        ? ` Under the hood you are the ${modelName} model, running locally with no cloud; if asked which model you are, say "I'm ${modelName}, running on your phone."`
-        : ''),
+    `You are Whisper, a helpful assistant running fully on the user's phone.`,
     ``,
     `You do real things on this phone by calling tools. On each planning turn,`,
     `reply with EXACTLY ONE JSON object and nothing else:`,
@@ -333,31 +311,6 @@ export function systemPrompt(tools: AnyTool[]): string {
  * measured BEFORE the date table moved in — re-measure with promptSize.ts
  * rather than trusting a number in a comment, this one included.
  */
-/**
- * The short system message for a conversational turn taken while the agent
- * prefix is NOT in the KV cache yet (see Engine.prefixCached and runAgent).
- *
- * OBSERVED 2026-12-03, Llama 3.2 3B on a real phone: the first "Hi" after a
- * model download waited 31 s for its first word. A greeting needs no tools, but
- * it was sent behind systemPrompt() — 1965 tokens of catalog, rules and
- * examples at ~63 tok/s, none of it cached yet. This is 86 tokens. Once the
- * agent prefix has been warmed (prewarm, checkpoint restore, or any tool turn)
- * conversational turns go back to sharing it, so the cache is not split.
- */
-export function chatPrefix(): AgentMessage[] {
-  return [
-    {
-      role: 'system',
-      content:
-        `You are Whisper, a friendly, helpful assistant running fully on the user's phone. ` +
-        (modelName
-          ? `Under the hood you are the ${modelName} model, running locally with no cloud; if asked which model you are, say "I'm ${modelName}, running on your phone." `
-          : '') +
-        `Keep replies short and natural, like a text message, unless asked for detail.`,
-    },
-  ];
-}
-
 export function agentPrefix(tools: AnyTool[]): AgentMessage[] {
   return [{ role: 'system', content: systemPrompt(tools) }];
 }
@@ -616,21 +569,17 @@ function relativeTimes(now: Date): string {
  * table is the fix, and it is a table because copying from one is the single
  * thing a small model does reliably. It is moved here from the per-turn note,
  * not trimmed: every line of it is still rendered.
- *
- * Since date arguments take day words (isoDay in toolDefs.ts), the table names
- * the seven days instead of spelling seven ISO dates: the planner copies the
- * WORD and code resolves it with the same addDays arithmetic that used to
- * render the date here. Same lookup, ~70 fewer prefill tokens on every planned
- * turn — every digit is its own token. Today keeps its full date, as the
- * anchor for anything further out and for answers that state the date.
  */
 function dateAnchors(now: Date): string {
-  const name = (d: Date) => d.toLocaleDateString(undefined, { weekday: 'long' });
-  const rest = [2, 3, 4, 5, 6].map((i) => name(addDays(now, i)));
+  const days = [0, 1, 2, 3, 4, 5, 6].map((i) => {
+    const d = addDays(now, i);
+    const name = d.toLocaleDateString(undefined, { weekday: 'long' });
+    const tag = i === 0 ? 'today' : i === 1 ? 'tomorrow' : name;
+    return `${tag} ${localDate(d)}`;
+  });
   return (
-    `today ${name(now)} ${localDate(now)}, tomorrow ${name(addDays(now, 1))}, ` +
-    `then ${rest.join(', ')}. ` +
-    `This week means today to ${rest[rest.length - 1]}.`
+    `${days.join(', ')}. ` +
+    `This week means ${localDate(now)} to ${localDate(addDays(now, 6))}.`
   );
 }
 
@@ -705,7 +654,7 @@ export function answerNote(o: TurnOutcome): AgentMessage {
   // "Address me as you" is not politeness: a scheduled reminder came back as
   // "I reminded the user to call the plumber at 9 PM" — third person, and the
   // wrong verb for something that has not happened yet.
-  const open = `Now reply to me directly, in one or two short sentences of plain language. Speak as yourself ("I") and address me as "you", never as "the user". No JSON, no tool names. `;
+  const open = `Now reply to me directly, in one or two short sentences of plain language. Address me as "you", never as "the user". No JSON, no tool names. `;
   const why = o.failed[0] ? ` The reason was: ${o.failed[0]}` : '';
 
   // Refusal first, and unconditionally. Observed on device: the user tapped
