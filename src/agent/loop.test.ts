@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { AgentMessage, Engine, GenerateResult } from '@/src/engines/types';
 import { approxTokens, clampResult, openingPrompt, runAgent, type AgentEvent } from './loop';
 import { renderSearchTurn } from './parse';
-import { agentPrefix } from './prompt';
+import { agentPrefix, CHAT_SUFFIX } from './prompt';
 import * as Trace from './trace';
 import { defineTool } from './types';
 
@@ -598,16 +598,41 @@ describe('runAgent answering', () => {
     expect(events.some((e) => e.type === 'tool')).toBe(false);
   });
 
-  it('ends a plain chat turn with the short "reply in plain words" note', async () => {
-    // Without a last word asking for words, Llama 3.2 3B answered chat with the
-    // planner's {"respond": true} (build f3a9b6e, real phone).
-    const { engine, seen } = fakeEngine(['Hello!']);
-    await runAgent(engine, [echoTool], [{ role: 'user', content: 'hello' }], cb([]));
-    const answerTurn = finalTurn(seen)[0]!;
-    const last = answerTurn.messages[answerTurn.messages.length - 1]!.content;
-    expect(last).toMatch(/plain words/);
-    expect(last).toMatch(/do not claim/);
-    expect(last.length).toBeLessThan(120); // re-evaluated every chat turn
+  it('asks for plain words on the user\'s own message, so the next turn extends the KV cache', async () => {
+    // Without a "reply in words" Llama 3.2 3B answered chat with the planner's
+    // {"respond": true} (build f3a9b6e, real phone). As a SEPARATE trailing
+    // note it broke the next turn's cache hit (~55 tokens a turn); on the
+    // message itself, every turn renders the conversation identically.
+    const t1 = fakeEngine(['Hello!']);
+    await runAgent(t1.engine, [echoTool], [{ role: 'user', content: 'hello' }], cb([]));
+    const first = finalTurn(t1.seen)[0]!.messages;
+    expect(first[first.length - 1]!.content).toBe('hello' + CHAT_SUFFIX);
+
+    const t2 = fakeEngine(['Good, you?']);
+    await runAgent(
+      t2.engine,
+      [echoTool],
+      [
+        { role: 'user', content: 'hello' },
+        { role: 'assistant', content: 'Hello!' },
+        { role: 'user', content: 'how are you' },
+      ],
+      cb([]),
+    );
+    const second = finalTurn(t2.seen)[0]!.messages;
+    // Turn 2's prompt = turn 1's prompt + turn 1's reply + the new message.
+    expect(second.slice(0, first.length)).toEqual(first);
+    expect(second.slice(first.length)).toEqual([
+      { role: 'assistant', content: 'Hello!' },
+      { role: 'user', content: 'how are you' + CHAT_SUFFIX },
+    ]);
+  });
+
+  it('the planner reads the current request bare', async () => {
+    const { engine, seen } = fakeEngine(['{"respond": true}', 'Sure.']);
+    await runAgent(engine, [echoTool], [{ role: 'user', content: 'echo yo' }], cb([]));
+    expect(seen[0]!.grammar).toBe(true);
+    expect(seen[0]!.messages.some((m) => m.content === 'echo yo')).toBe(true);
   });
 
   it('never shows planner JSON as the reply: holds it back and asks again with the full note', async () => {

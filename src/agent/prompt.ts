@@ -29,7 +29,7 @@
 //   * The model is 1-2B. It gets a worked transcript for each behaviour we
 //     care about, and rules phrased as consequences ("it happens TWICE") rather
 //     than as policy.
-import type { AgentMessage } from '@/src/engines/types';
+import type { AgentMessage, ChatMessage } from '@/src/engines/types';
 
 import { renderExamples } from './examples';
 import type { AnyTool } from './types';
@@ -703,16 +703,33 @@ export type TurnOutcome = {
 };
 
 /**
- * The last word of a plain chat turn: the short form of answerNote's no-tool
- * branch. Required — the system prompt tells the model to answer planning
- * turns with JSON, and without this line Llama 3.2 3B answered chat with
- * {"respond": true}. Kept short because it is re-evaluated on every chat turn.
+ * How a plain chat turn asks for words. Required — the system prompt tells the
+ * model to answer planning turns with JSON, and with nothing after the user's
+ * message Llama 3.2 3B answered chat with {"respond": true} (build f3a9b6e, on
+ * a real phone).
+ *
+ * It is appended to the user's OWN message, and to every earlier user message
+ * in the history too (see withChatSuffix). That is what keeps it cheap: the
+ * conversation renders identically from one turn to the next, so the KV cache
+ * from the last turn still matches up to and including the last reply, and a
+ * chat turn evaluates only the new message (~15-20 tokens). A separate trailing
+ * note sat between the message and the reply and broke that match, costing
+ * ~55 tokens a turn — ~5 s to the first word on the user's phone.
+ *
+ * Deliberately neutral ("plain words", nothing about what was or was not done)
+ * because it also lands on past requests that DID run tools.
  */
-export function chatNote(): AgentMessage {
-  return {
-    role: 'user',
-    content: 'Reply to me in plain words, briefly. You did nothing on the phone this turn, so do not claim you did.',
-  };
+export const CHAT_SUFFIX = '\n\n(Reply in plain words.)';
+
+/** The history as every turn renders it: each user message with CHAT_SUFFIX,
+ *  except the last one when this turn plans (the planner reads that one bare). */
+export function withChatSuffix(history: ChatMessage[], plans: boolean): ChatMessage[] {
+  const lastUser = history.map((m) => m.role).lastIndexOf('user');
+  return history.map((m, i) =>
+    m.role === 'user' && !(plans && i === lastUser)
+      ? { ...m, content: m.content + CHAT_SUFFIX }
+      : m,
+  );
 }
 
 export function answerNote(o: TurnOutcome): AgentMessage {

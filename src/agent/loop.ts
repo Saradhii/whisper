@@ -27,7 +27,7 @@ import { looksLikeDecision, TOP_RESULT_MARK } from './parse';
 import { skipsPlanning } from './fastPath';
 import { routeTools } from './toolRouter';
 import { isSingleIntent, requestsAction } from './singleIntent';
-import { agentPrefix, answerNote, chatNote, chatPrefix, planInstruction, turnReference } from './prompt';
+import { agentPrefix, answerNote, chatPrefix, planInstruction, turnReference, withChatSuffix } from './prompt';
 import * as Trace from './trace';
 import { setDayClock } from './toolDefs';
 import { InvalidArguments, type AnyTool } from './types';
@@ -276,12 +276,12 @@ export function openingPrompt(
   engine?: Pick<Engine, 'prefixCached'>,
 ): AgentMessage[] {
   const lastRequest = [...history].reverse().find((m) => m.role === 'user')?.content ?? '';
-  const prefix = [...agentPrefix(tools), ...history];
+  const prefix = [...agentPrefix(tools), ...withChatSuffix(history, true)];
   if (planningTools(tools, history).length === 0) {
     if (coldChat(engine, tools)) {
-      return [...chatPrefix(), ...history, chatNote()];
+      return [...chatPrefix(), ...withChatSuffix(history, false)];
     }
-    return [...prefix, chatNote()];
+    return [...agentPrefix(tools), ...withChatSuffix(history, false)];
   }
   return [...prefix, turnReference(now, lastRequest), planInstruction([])];
 }
@@ -327,7 +327,7 @@ export async function runAgent(
   // generation. A turn that never plans has no decision for a clock to inform.
   const messages: AgentMessage[] = [
     ...(!plans && coldChat(engine, tools) ? chatPrefix() : agentPrefix(tools)),
-    ...history,
+    ...withChatSuffix(history, plans),
     ...(plans ? [turnReference(now, lastRequest)] : []),
   ];
 
@@ -637,12 +637,10 @@ export async function runAgent(
   // and those get evaluated here instead. That is not waste — they are new
   // either way — but it is why a cache log can show the answer phase diverging
   // early and it does not mean a prefix was thrown away.
-  // A plain chat turn (never planned, nothing ran) gets the SHORT note: ~20
-  // tokens where the full one is ~80, re-evaluated every turn. It cannot be
-  // dropped: the system prompt tells the model to answer planning turns with
-  // JSON, and without a last word saying "reply in words" Llama 3.2 3B answered
-  // every chat message with {"respond": true} (build f3a9b6e, on a real phone;
-  // reproduced by eval/real/chat.real.test.ts).
+  // A plain chat turn (never planned, nothing ran) adds no note here: its
+  // "reply in plain words" rides on the user's own message (CHAT_SUFFIX in
+  // prompt.ts), so the conversation renders the same next turn and the KV
+  // cache holds. A tool turn still gets the full answer note.
   const chatOnly = !plans && ran === 0 && !failures.length && !denials.length;
   const fullNote = () =>
     answerNote({
@@ -655,7 +653,7 @@ export async function runAgent(
       // searched the web for tonight's match results", nothing behind it).
       emptySearch: results.includes('No results found.'),
     });
-  messages.push(chatOnly ? chatNote() : fullNote());
+  if (!chatOnly) messages.push(fullNote());
   const answerTail = tailLabel(messages);
   const started = Date.now();
   let streamed = '';
@@ -701,7 +699,8 @@ export async function runAgent(
     // The safety net for the bug above: never show the planner's JSON as a
     // reply. Ask again with the full instruction in place of the short one.
     Trace.add('warn', `answer came out as planner JSON, retrying: ${res.text.slice(0, 60)}`);
-    messages[messages.length - 1] = fullNote();
+    if (chatOnly) messages.push(fullNote());
+    else messages[messages.length - 1] = fullNote();
     res = await answerOnce();
     if (looksLikeDecision(res.text)) res = { ...res, text: '' }; // -> salvage below
   }

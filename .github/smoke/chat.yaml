@@ -87,9 +87,11 @@ appId: com.whisper.app
     notVisible: "Stop generating"
     timeout: 900000
 - takeScreenshot: 08-tool-reply
-# The battery answer carries the actual level.
+# The battery answer carries the actual level: a percentage, or "full" (the
+# emulator sits at 100% and charging, and run 47352316878 answered "I have a
+# full battery and it's charging." - correct, but no digits).
 - assertVisible:
-    text: '.*\d+ ?%.*'
+    text: '.*(\d+ ?%|[Ff]ull).*'
 # The reply must be words. Build f3a9b6e answered every chat message with the
 # planner's raw {"respond": true}, and this flow - which only timed replies -
 # passed it.
