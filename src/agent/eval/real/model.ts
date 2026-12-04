@@ -180,8 +180,11 @@ type CompletionOptions = {
   onTextChunk?: (chunk: string) => void;
 };
 
+/** node-llama-cpp's Token is a branded number. */
+type Token = number & { __token?: never };
+
 type Completion = {
-  generateCompletion(prompt: string, options: CompletionOptions): Promise<string>;
+  generateCompletion(prompt: string | Token[], options: CompletionOptions): Promise<string>;
 };
 
 type Runner = {
@@ -197,6 +200,8 @@ type Runner = {
       }): Promise<{
         getSequence(): Sequence;
       }>;
+      /** specialTokens=true parses `<|eot_id|>` etc. as control tokens. */
+      tokenize(text: string, specialTokens: boolean): Token[];
       dispose(): Promise<void>;
     }>;
   }>;
@@ -346,7 +351,12 @@ export async function loadRealModel(): Promise<RealModel> {
       let text: string;
       try {
         text = await withTimeout(
-          completion.generateCompletion(prompt, {
+          // Tokens, not the string: generateCompletion(string) tokenizes with
+          // special tokens OFF, so `<|eot_id|>` and the role headers reached
+          // the model as literal text (7 pieces for `<|eot_id|>` alone) and
+          // Llama answered "Hi" in the user's voice. llama.rn parses them as
+          // control tokens on device; this now does the same.
+          completion.generateCompletion(model.tokenize(prompt, true), {
             ...(grammar ? { grammar } : {}),
             maxTokens: opts.maxTokens ?? 1024,
             temperature: opts.temperature ?? 0.7,

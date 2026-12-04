@@ -3,7 +3,8 @@ import { z } from 'zod';
 
 import type { AgentMessage, Engine, GenerateResult } from '@/src/engines/types';
 import { approxTokens, clampResult, openingPrompt, runAgent, type AgentEvent } from './loop';
-import { agentPrefix } from './prompt';
+import { renderSearchTurn } from './parse';
+import { agentPrefix, CHAT_SUFFIX } from './prompt';
 import * as Trace from './trace';
 import { defineTool } from './types';
 
@@ -322,7 +323,8 @@ describe('runAgent (grammar-constrained)', () => {
 // place the call at all.
 describe('runAgent repeat suppression', () => {
   it('runs an identical call once, however often the planner asks', async () => {
-    const { engine, seen } = fakeEngine(['{"tool": "echo", "arguments": {"text": "yo"}}']);
+    const call = '{"tool": "echo", "arguments": {"text": "yo"}}';
+    const { engine, seen } = fakeEngine([call, call, 'Echoed yo.']);
     const events: AgentEvent[] = [];
     await runAgent(engine, [echoTool], [{ role: 'user', content: 'echo yo' }], cb(events));
 
@@ -340,6 +342,39 @@ describe('runAgent repeat suppression', () => {
     expect(
       seen.flatMap((s) => s.messages).find((m) => m.content.includes('this call was already made and it returned')),
     ).toBeDefined();
+  });
+
+  it('does not re-fetch the page web_search already read', async () => {
+    let fetches = 0;
+    const search = defineTool({
+      name: 'web_search',
+      description: 'search',
+      params: z.object({ query: z.string() }),
+      label: () => 'Search',
+      execute: async (a) =>
+        renderSearchTurn(a.query, { url: 'https://news.example.com/ai', text: 'Three headlines.' }, '- Other — https://o.example.com'),
+    });
+    const fetch = defineTool({
+      name: 'web_fetch',
+      description: 'fetch',
+      params: z.object({ url: z.string() }),
+      label: () => 'Fetch',
+      execute: async () => {
+        fetches++;
+        return 'page';
+      },
+    });
+    const { engine, seen } = fakeEngine([
+      '{"tool": "web_search", "arguments": {"query": "ai news"}}',
+      '{"tool": "web_fetch", "arguments": {"url": "https://news.example.com/ai"}}',
+      'Three headlines.',
+    ]);
+    await runAgent(engine, [search, fetch], [{ role: 'user', content: 'search the web for ai news' }], cb([]));
+    expect(fetches).toBe(0);
+    // Planning stops there: search, the suppressed fetch, then the answer.
+    expect(seen).toHaveLength(3);
+    expect(seen[2]!.grammar).toBe(false);
+    expect(seen[2]!.messages.some((m) => m.content.includes('the search already read for you'))).toBe(true);
   });
 
   it('ignores argument key order when deciding what counts as a repeat', async () => {
@@ -563,12 +598,60 @@ describe('runAgent answering', () => {
     expect(events.some((e) => e.type === 'tool')).toBe(false);
   });
 
-  it('tells the model not to promise anything when nothing ran', async () => {
-    const { engine, seen } = fakeEngine(['{"respond": true}', 'Hello!']);
-    await runAgent(engine, [echoTool], [{ role: 'user', content: 'hello' }], cb([]));
-    const answerTurn = finalTurn(seen)[0]!;
-    const instruction = answerTurn.messages[answerTurn.messages.length - 1]!.content;
-    expect(instruction).toMatch(/do not claim or promise/);
+  it('asks for plain words on the user\'s own message, so the next turn extends the KV cache', async () => {
+    // Without a "reply in words" Llama 3.2 3B answered chat with the planner's
+    // {"respond": true} (build f3a9b6e, real phone). As a SEPARATE trailing
+    // note it broke the next turn's cache hit (~55 tokens a turn); on the
+    // message itself, every turn renders the conversation identically.
+    const t1 = fakeEngine(['Hello!']);
+    await runAgent(t1.engine, [echoTool], [{ role: 'user', content: 'hello' }], cb([]));
+    const first = finalTurn(t1.seen)[0]!.messages;
+    expect(first[first.length - 1]!.content).toBe('hello' + CHAT_SUFFIX);
+
+    const t2 = fakeEngine(['Good, you?']);
+    await runAgent(
+      t2.engine,
+      [echoTool],
+      [
+        { role: 'user', content: 'hello' },
+        { role: 'assistant', content: 'Hello!' },
+        { role: 'user', content: 'how are you' },
+      ],
+      cb([]),
+    );
+    const second = finalTurn(t2.seen)[0]!.messages;
+    // Turn 2's prompt = turn 1's prompt + turn 1's reply + the new message.
+    expect(second.slice(0, first.length)).toEqual(first);
+    expect(second.slice(first.length)).toEqual([
+      { role: 'assistant', content: 'Hello!' },
+      { role: 'user', content: 'how are you' + CHAT_SUFFIX },
+    ]);
+  });
+
+  it('the planner reads the current request bare', async () => {
+    const { engine, seen } = fakeEngine(['{"respond": true}', 'Sure.']);
+    await runAgent(engine, [echoTool], [{ role: 'user', content: 'echo yo' }], cb([]));
+    expect(seen[0]!.grammar).toBe(true);
+    expect(seen[0]!.messages.some((m) => m.content === 'echo yo')).toBe(true);
+  });
+
+  it('never shows planner JSON as the reply: holds it back and asks again with the full note', async () => {
+    const { engine, seen } = fakeEngine(['{"respond": true}', 'Hi there!']);
+    const events: AgentEvent[] = [];
+    await runAgent(engine, [echoTool], [{ role: 'user', content: 'hello' }], cb(events));
+    const shown = events.flatMap((e) => (e.type === 'token' ? [e.token] : [])).join('');
+    expect(shown).toBe('Hi there!');
+    expect(seen).toHaveLength(2);
+    expect(seen[1]!.messages[seen[1]!.messages.length - 1]!.content).toMatch(/Just reply to what I said/);
+  });
+
+  it('a model that keeps answering in JSON gets the apology, never the JSON', async () => {
+    const { engine } = fakeEngine(['{"respond": true}']);
+    const events: AgentEvent[] = [];
+    await runAgent(engine, [echoTool], [{ role: 'user', content: 'hello' }], cb(events));
+    const shown = events.flatMap((e) => (e.type === 'token' ? [e.token] : [])).join('');
+    expect(shown).not.toMatch(/respond/);
+    expect(shown).toMatch(/Sorry/);
   });
 
   it('asks for a past-tense summary when tools did run', async () => {
@@ -861,5 +944,44 @@ describe('openingPrompt — what the composer prefills while the user types', ()
     expect(seen).toHaveLength(1);
     expect(seen[0]!.grammar).toBe(false);
     expect(seen[0]!.messages).toEqual(openingPrompt([echoTool], history, now));
+  });
+});
+
+describe('cold agent prefix (first message after a model load)', () => {
+  const echo = echoTool;
+  const cb = { onEvent: () => {}, confirm: async () => true };
+  const SHORT = /^You are Whisper, a friendly/;
+
+  it('answers a greeting behind the short chat prefix while the agent prefix is cold', async () => {
+    const { engine, seen } = fakeEngine(['Hey!']);
+    engine.prefixCached = () => false;
+    await runAgent(engine, [echo], [{ role: 'user', content: 'Hi' }], cb);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.messages[0]!.content).toMatch(SHORT);
+    expect(seen[0]!.messages[0]!.content.length).toBeLessThan(400);
+  });
+
+  it('shares the agent prefix once it is cached, so the cache is not split', async () => {
+    const { engine, seen } = fakeEngine(['Hey!']);
+    engine.prefixCached = (sys) => sys === agentPrefix([echo])[0]!.content;
+    await runAgent(engine, [echo], [{ role: 'user', content: 'Hi' }], cb);
+    expect(seen[0]!.messages[0]).toEqual(agentPrefix([echo])[0]);
+  });
+
+  it('always plans behind the full agent prefix, cold or not', async () => {
+    const { engine, seen } = fakeEngine(['{"respond": true}', 'ok']);
+    engine.prefixCached = () => false;
+    await runAgent(engine, [echo], [{ role: 'user', content: 'echo yo' }], cb);
+    expect(seen[0]!.grammar).toBe(true);
+    expect(seen[0]!.messages[0]).toEqual(agentPrefix([echo])[0]);
+  });
+
+  it('renders the same cold opening prompt the turn will send', async () => {
+    const { engine, seen } = fakeEngine(['Hey!']);
+    engine.prefixCached = () => false;
+    const history = [{ role: 'user' as const, content: 'Hi' }];
+    const opening = openingPrompt([echo], history, new Date(), engine);
+    await runAgent(engine, [echo], history, cb);
+    expect(seen[0]!.messages).toEqual(opening);
   });
 });

@@ -26,7 +26,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Ionicons } from '@expo/vector-icons';
 
-import { openingPrompt, runAgent, type AgentEvent } from '@/src/agent/loop';
+import { runAgent, type AgentEvent } from '@/src/agent/loop';
 import { agentPrefix, localDate, toolPromptReserve } from '@/src/agent/prompt';
 import { TOOLS } from '@/src/agent/tools';
 import * as Trace from '@/src/agent/trace';
@@ -145,6 +145,8 @@ export default function Chat() {
   // Keyed by model id (like loadState) so switching models resets the readout
   // without a synchronous setState in the load effect.
   const [loadProgress, setLoadProgress] = useState<{ id: string; p: number } | null>(null);
+  // Set while the one-time prefix prefill runs after a load (see the load effect).
+  const [preparing, setPreparing] = useState<string | null>(null);
   const [input, setInput] = useState('');
   const [image, setImage] = useState<string | null>(null);
   // Height of the composer surface, so the jump button can clear it.
@@ -255,8 +257,28 @@ export default function Chat() {
       .load(spec, ModelManager.filePaths(spec), (p) => {
         if (!cancelled) setLoadProgress({ id: spec.id, p });
       })
-      .then(() => {
+      .then(async () => {
         if (cancelled) return;
+        // The agent's system prefix (~1920 tokens, ~30 s on a phone) is
+        // evaluated HERE, once, while the screen says so — never behind a
+        // message. It is checkpointed right after and restored from disk on
+        // every later load (LlamaEngine doRestore), so this runs once per
+        // install/model, or again if the OS reclaims the cache dir. Every turn
+        // then starts on a cached prefix: chat pays only its own ~90 tokens.
+        // (Doing it in the background instead made sent messages wait for the
+        // prefill to reach a batch boundary: minutes on the test AVD.)
+        const engine = engineFor(spec);
+        const prefix = agentPrefix(TOOLS);
+        if (spec.tools && engine.prefixCached?.(prefix[0]!.content) === false) {
+          // load() resolves before the checkpoint restore (its own queue entry),
+          // so "not cached" here usually means "not restored YET": the prewarm
+          // queues behind the restore and finds the prefix already there,
+          // costing a few tokens. Only say "preparing" if it is really slow.
+          const slow = setTimeout(() => !cancelled && setPreparing(spec.id), 1500);
+          await engine.prewarm?.(prefix);
+          clearTimeout(slow);
+          if (cancelled) return;
+        }
         setLoadState({ id: spec.id });
       })
       .catch((e: unknown) => {
@@ -425,97 +447,24 @@ export default function Chat() {
     return counted.slice(start).map((c) => c.message);
   };
 
-  // Warm the KV cache for the turn the user is about to send, while they are
-  // still reading or typing: the agent's system message (~7.3k characters,
-  // ~1970 tokens of tool catalog, rules and worked examples) AND the open
-  // conversation's history. Until the prefix was warmed, it was evaluated for
-  // the first time inside the user's first message — measured at 37.2s of a
-  // 41.2s opening turn; the history had the same problem on every cold start
-  // and every conversation switch, where the first message re-read the whole
-  // chat before answering.
+  // No background warm-up of the KV cache. It used to evaluate the agent's
+  // ~2000-token system prefix when the model loaded and after every reply, so
+  // a tool request would find it cached. But a running prefill can only stop
+  // at an n_batch boundary (512 tokens: ~8 s on a phone, minutes on the test
+  // AVD), so a message sent during a warm-up waited for it. Measured on the
+  // AVD (2026-12-04): "Hi" waited 2.5 min behind it, "What up" 3 min, for
+  // ~90 s replies. A message now always starts on an idle model; the price is
+  // that the first tool request of a session evaluates the prefix itself.
   //
-  // Runs when the model becomes ready and when the open conversation changes —
-  // not after each turn, where the cache is already exactly this.
-  //
-  // ONLY for a model that will actually run the agent. A model without `tools`
-  // never calls runAgent — every turn goes down the plain-chat path with
-  // `chatSystemPrompt`, which shares almost nothing with this prefix.
-  //
-  // Best-effort and unawaited: if it fails or the user sends first, the turn
-  // cancels it and pays what it would have paid anyway.
-  const warmFor = ready && activeId && syncedConv !== undefined ? `${activeId}|${syncedConv}` : null;
+  // What remains: first load of an uncensored model runs the canary
+  // self-test (its result drives the header badge).
+  const verifyFor = ready && activeId ? activeId : null;
   useEffect(() => {
-    if (!warmFor) return;
-    const spec = activeId ? ModelManager.getModel(activeId) : null;
-    if (!spec) return;
-    let cancelled = false;
-    const turnAtWarm = turnRef.current;
-    void (async () => {
-      // First load of an uncensored model → run the canary self-test (result
-      // drives the header badge). BEFORE the warm-up, not beside it: its
-      // generations evict whatever the cache holds, so a prewarm that ran
-      // first would be thrown away.
-      await ensureVerified(spec).catch(() => {});
-      if (cancelled || !spec.tools) return;
-      const engine = engineFor(spec);
-      const history = await budgetedHistory(
-        engine,
-        spec.nCtx,
-        ChatStore.getCurrentMessages().map((m) => ({ ...m })),
-        true,
-      ).catch(() => [] as ChatMessage[]);
-      if (cancelled || turnRef.current !== turnAtWarm) return;
-      await engine.prewarm?.([...agentPrefix(TOOLS), ...history]);
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on warmFor
-  }, [warmFor]);
+    if (!verifyFor) return;
+    const spec = ModelManager.getModel(verifyFor);
+    if (spec) void ensureVerified(spec).catch(() => {});
+  }, [verifyFor]);
 
-  // Speculative prefill while the user types. Once the draft has been still for
-  // DRAFT_IDLE_MS, evaluate the exact prompt the turn's first generation will
-  // render for it (openingPrompt), so that tapping send finds it already in the
-  // KV cache and the planner starts DECODING at once instead of first
-  // evaluating ~250 tokens of request, reference block and instruction. Most
-  // people pause before they tap send; that pause is now the prefill.
-  //
-  // Free when it misses. llama.cpp keeps the longest common prefix, so a draft
-  // that changes after its prewarm costs only the CPU already spent, and every
-  // keystroke cancels a prewarm still queued or running (the effect cleanup,
-  // then generate()'s own cancelPrewarm() if send comes first). The history is
-  // budgeted exactly as the warmFor effect above budgets it.
-  //
-  // Skipped with an image attached (that turn takes the plain-chat path) and
-  // for models that do not run the agent.
-  const draft = input.trim();
-  useEffect(() => {
-    if (!draft || busy || !ready || !active?.tools || image) return;
-    const spec = active;
-    const turnAtDraft = turnRef.current;
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      void (async () => {
-        const engine = engineFor(spec);
-        const history = await budgetedHistory(
-          engine,
-          spec.nCtx,
-          messages.map((m) => ({ ...m })),
-          true,
-        ).catch(() => null);
-        if (!history || cancelled || turnRef.current !== turnAtDraft) return;
-        await engine.prewarm?.(
-          openingPrompt(TOOLS, [...history, { role: 'user', content: draft }], new Date()),
-        );
-      })();
-    }, DRAFT_IDLE_MS);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      engineFor(spec).cancelPrewarm?.();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the draft and turn state
-  }, [draft, busy, ready, active, image]);
 
   // Takes the text explicitly rather than reading `input`, so a suggestion chip
   // can send its own text in one tap — routing it through setInput would only
@@ -779,7 +728,9 @@ export default function Chat() {
           <View style={styles.statusRow}>
             <Text style={styles.subtitle} numberOfLines={1}>
               {!active
-                ? 'no model installed'
+                ? ModelManager.isBundling()
+                  ? 'setting up…'
+                  : 'no model installed'
                 : loadError
                   ? 'load failed'
                   : ready
@@ -806,7 +757,12 @@ export default function Chat() {
 
       <DrawerMenu open={drawerOpen} onClose={closeDrawer} onBeforeSwitch={abortTurn} />
 
-      {!active ? (
+      {!active && ModelManager.isBundling() ? (
+        <View style={styles.center}>
+          <ActivityIndicator />
+          <Text style={styles.hint}>Setting up the built-in model (first launch only)…</Text>
+        </View>
+      ) : !active ? (
         <View style={styles.center}>
           <Text style={styles.emptyTitle}>Your private AI assistant</Text>
           <View style={styles.onboardRows}>
@@ -849,9 +805,11 @@ export default function Chat() {
         <View style={styles.center}>
           <ActivityIndicator />
           <Text style={styles.hint}>
-            {loadProgress?.id === activeId
-              ? `loading model… ${Math.round(loadProgress.p * 100)}%`
-              : 'loading model…'}
+            {preparing === activeId
+              ? 'Preparing the model (first time only)…'
+              : loadProgress?.id === activeId
+                ? `loading model… ${Math.round(loadProgress.p * 100)}%`
+                : 'loading model…'}
           </Text>
         </View>
       ) : (
@@ -1052,9 +1010,6 @@ function UncensoredBadge({ id }: { id: string }) {
 
 // Drop the UI-only `image` field and any reasoning before handing history back
 // to the model — replaying thoughts wastes context and confuses small models.
-/** How long the draft must sit still before it is speculatively prefilled. */
-const DRAFT_IDLE_MS = 600;
-
 const stripImage = ({ role, content }: UiMessage): ChatMessage => ({
   role,
   content: role === 'assistant' ? splitThinking(content).answer : content,

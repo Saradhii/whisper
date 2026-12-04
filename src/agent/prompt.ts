@@ -29,7 +29,7 @@
 //   * The model is 1-2B. It gets a worked transcript for each behaviour we
 //     care about, and rules phrased as consequences ("it happens TWICE") rather
 //     than as policy.
-import type { AgentMessage } from '@/src/engines/types';
+import type { AgentMessage, ChatMessage } from '@/src/engines/types';
 
 import { renderExamples } from './examples';
 import type { AnyTool } from './types';
@@ -250,6 +250,7 @@ export function systemPrompt(tools: AnyTool[]): string {
       (modelName
         ? ` Under the hood you are the ${modelName} model, running locally with no cloud; if asked which model you are, say "I'm ${modelName}, running on your phone."`
         : ''),
+    `Keep replies short and natural, like a text message, unless asked for detail.`,
     ``,
     `You do real things on this phone by calling tools. On each planning turn,`,
     `reply with EXACTLY ONE JSON object and nothing else:`,
@@ -333,6 +334,31 @@ export function systemPrompt(tools: AnyTool[]): string {
  * measured BEFORE the date table moved in — re-measure with promptSize.ts
  * rather than trusting a number in a comment, this one included.
  */
+/**
+ * The short system message for a conversational turn taken while the agent
+ * prefix is NOT in the KV cache yet (see Engine.prefixCached and runAgent).
+ *
+ * OBSERVED 2026-12-03, Llama 3.2 3B on a real phone: the first "Hi" after a
+ * model download waited 31 s for its first word. A greeting needs no tools, but
+ * it was sent behind systemPrompt() — 1965 tokens of catalog, rules and
+ * examples at ~63 tok/s, none of it cached yet. This is 86 tokens. Once the
+ * agent prefix has been warmed (prewarm, checkpoint restore, or any tool turn)
+ * conversational turns go back to sharing it, so the cache is not split.
+ */
+export function chatPrefix(): AgentMessage[] {
+  return [
+    {
+      role: 'system',
+      content:
+        `You are Whisper, a friendly, helpful assistant running fully on the user's phone. ` +
+        (modelName
+          ? `Under the hood you are the ${modelName} model, running locally with no cloud; if asked which model you are, say "I'm ${modelName}, running on your phone." `
+          : '') +
+        `Keep replies short and natural, like a text message, unless asked for detail.`,
+    },
+  ];
+}
+
 export function agentPrefix(tools: AnyTool[]): AgentMessage[] {
   return [{ role: 'system', content: systemPrompt(tools) }];
 }
@@ -675,6 +701,36 @@ export type TurnOutcome = {
   /** True when a web search ran, succeeded, and came back with nothing. */
   emptySearch?: boolean;
 };
+
+/**
+ * How a plain chat turn asks for words. Required — the system prompt tells the
+ * model to answer planning turns with JSON, and with nothing after the user's
+ * message Llama 3.2 3B answered chat with {"respond": true} (build f3a9b6e, on
+ * a real phone).
+ *
+ * It is appended to the user's OWN message, and to every earlier user message
+ * in the history too (see withChatSuffix). That is what keeps it cheap: the
+ * conversation renders identically from one turn to the next, so the KV cache
+ * from the last turn still matches up to and including the last reply, and a
+ * chat turn evaluates only the new message (~15-20 tokens). A separate trailing
+ * note sat between the message and the reply and broke that match, costing
+ * ~55 tokens a turn — ~5 s to the first word on the user's phone.
+ *
+ * Deliberately neutral ("plain words", nothing about what was or was not done)
+ * because it also lands on past requests that DID run tools.
+ */
+export const CHAT_SUFFIX = '\n\n(Reply in plain words.)';
+
+/** The history as every turn renders it: each user message with CHAT_SUFFIX,
+ *  except the last one when this turn plans (the planner reads that one bare). */
+export function withChatSuffix(history: ChatMessage[], plans: boolean): ChatMessage[] {
+  const lastUser = history.map((m) => m.role).lastIndexOf('user');
+  return history.map((m, i) =>
+    m.role === 'user' && !(plans && i === lastUser)
+      ? { ...m, content: m.content + CHAT_SUFFIX }
+      : m,
+  );
+}
 
 export function answerNote(o: TurnOutcome): AgentMessage {
   // "Address me as you" is not politeness: a scheduled reminder came back as

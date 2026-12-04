@@ -1,8 +1,8 @@
 diff --git a/node_modules/llama.rn/android/build.gradle b/node_modules/llama.rn/android/build.gradle
-index 974aa85..1c1ed5b 100644
+index 974aa85..96297c4 100644
 --- a/node_modules/llama.rn/android/build.gradle
 +++ b/node_modules/llama.rn/android/build.gradle
-@@ -147,7 +147,11 @@ android {
+@@ -147,7 +147,13 @@ android {
        "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
        "-DRNLLAMA_BUILD_FROM_SOURCE=${rnllamaBuildFromSourceFlag}",
        "-DANDROID_STL=c++_shared",
@@ -10,8 +10,10 @@ index 974aa85..1c1ed5b 100644
 +      "-DREACT_NATIVE_MINOR_VERSION=${REACT_NATIVE_MINOR_VERSION}",
 +      // whisper.cpp/llama.cpp at -O3 need ~2-3 GB per clang process; uncapped,
 +      // ninja runs one per core and LLVM dies with "out of memory" on 8 GB
-+      // machines (Windows build machine, 12 hardware threads).
-+      "-DCMAKE_JOB_POOLS=compile=2;link=2"
++      // machines (Windows build machine, 12 hardware threads). CI runners have
++      // 16 GB and set RNLLAMA_COMPILE_JOBS: at 2, this target alone was 55 of
++      // the release build's 60 minutes (seven -O3 JSI wrapper variants).
++      "-DCMAKE_JOB_POOLS=compile=${System.getenv('RNLLAMA_COMPILE_JOBS') ?: '2'};link=2"
      ]
  
      // Narrows the CPU-feature variants built for each ABI. Each variant is a full

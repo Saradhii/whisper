@@ -16,16 +16,18 @@ import type {
   AgentMessage,
   ChatMessage,
   Engine,
+  GenerateResult,
   GenerateTimings,
 } from '@/src/engines/types';
 
 import * as Recorder from './eval/recorder';
 import { divergence, promptSize } from './eval/promptSize';
 import { buildToolGrammar, parseDecision } from './grammar';
+import { looksLikeDecision, TOP_RESULT_MARK } from './parse';
 import { skipsPlanning } from './fastPath';
 import { routeTools } from './toolRouter';
 import { isSingleIntent, requestsAction } from './singleIntent';
-import { agentPrefix, answerNote, planInstruction, turnReference } from './prompt';
+import { agentPrefix, answerNote, chatPrefix, planInstruction, turnReference, withChatSuffix } from './prompt';
 import * as Trace from './trace';
 import { setDayClock } from './toolDefs';
 import { InvalidArguments, type AnyTool } from './types';
@@ -250,6 +252,12 @@ function tailLabel(prompt: AgentMessage[]): string {
  * no tool domain (toolRouter.ts) both skip it. Shared by openingPrompt and
  * runAgent so the speculative prefill renders exactly the turn that will run.
  */
+/** A conversational turn whose agent prefix is not cached: send it behind the
+ *  short chat prefix instead — see chatPrefix() in prompt.ts. */
+function coldChat(engine: Pick<Engine, 'prefixCached'> | undefined, tools: AnyTool[]): boolean {
+  return engine?.prefixCached?.(agentPrefix(tools)[0]!.content) === false;
+}
+
 export function planningTools(tools: AnyTool[], history: ChatMessage[]): string[] {
   const users = history.filter((m) => m.role === 'user').map((m) => m.content);
   const lastRequest = users[users.length - 1] ?? '';
@@ -265,14 +273,15 @@ export function openingPrompt(
   tools: AnyTool[],
   history: ChatMessage[],
   now: Date = new Date(),
+  engine?: Pick<Engine, 'prefixCached'>,
 ): AgentMessage[] {
   const lastRequest = [...history].reverse().find((m) => m.role === 'user')?.content ?? '';
-  const prefix = [...agentPrefix(tools), ...history];
+  const prefix = [...agentPrefix(tools), ...withChatSuffix(history, true)];
   if (planningTools(tools, history).length === 0) {
-    return [
-      ...prefix,
-      answerNote({ ran: 0, acted: false, failed: [], denied: [], emptySearch: false }),
-    ];
+    if (coldChat(engine, tools)) {
+      return [...chatPrefix(), ...withChatSuffix(history, false)];
+    }
+    return [...agentPrefix(tools), ...withChatSuffix(history, false)];
   }
   return [...prefix, turnReference(now, lastRequest), planInstruction([])];
 }
@@ -317,8 +326,8 @@ export async function runAgent(
   // is the one turn shape whose whole point is that it costs a single
   // generation. A turn that never plans has no decision for a clock to inform.
   const messages: AgentMessage[] = [
-    ...agentPrefix(tools),
-    ...history,
+    ...(!plans && coldChat(engine, tools) ? chatPrefix() : agentPrefix(tools)),
+    ...withChatSuffix(history, plans),
     ...(plans ? [turnReference(now, lastRequest)] : []),
   ];
 
@@ -340,6 +349,11 @@ export async function runAgent(
   const failures: string[] = []; // error text, so the answer can't invent a result
   const denials: string[] = []; // labels the user refused, so the answer can't claim them
   const outcomes = new Map<string, string>(); // signature -> what the call returned
+  // Pages web_search already read into the prompt (its auto-fetch of the top
+  // result). Llama 3.2 3B re-fetched that same URL in 5 of 5 seeds on the
+  // host: a second network round trip, a second copy of the page and one more
+  // planning step, for nothing it did not already have.
+  const pagesRead = new Set<string>();
   let ran = 0;
   let acted = false; // a tool that CHANGED something succeeded
   // Tokens of tool output already committed to `messages` this turn. Every
@@ -435,6 +449,12 @@ export async function runAgent(
       record(raw, name, 'this call has already failed twice. Tell the user it did not work.');
       return { outcome: 'exhausted' };
     }
+    const url = typeof args.url === 'string' ? args.url.trim() : '';
+    if (name === 'web_fetch' && pagesRead.has(url)) {
+      Trace.add('warn', 'suppressed web_fetch of the page the search already read', { detail: url });
+      record(raw, name, 'that page is the one the search already read for you, above. Answer from it.');
+      return { outcome: 'exhausted' };
+    }
     if (used >= MAX_CALLS_PER_TOOL) {
       Trace.add('warn', `${name} hit its per-turn call limit`, { detail: raw });
       record(raw, name, 'you have called this tool enough times. Answer with what you have.');
@@ -462,6 +482,10 @@ export async function runAgent(
       const started = Date.now();
       try {
         result = await tool.run(args);
+        if (result.includes(TOP_RESULT_MARK)) {
+          const read = /^--- (\S+) ---$/m.exec(result)?.[1];
+          if (read) pagesRead.add(read);
+        }
         ran++;
         if (tool.mutates) acted = true;
         spent.set(sig, 'settled');
@@ -613,7 +637,12 @@ export async function runAgent(
   // and those get evaluated here instead. That is not waste — they are new
   // either way — but it is why a cache log can show the answer phase diverging
   // early and it does not mean a prefix was thrown away.
-  messages.push(
+  // A plain chat turn (never planned, nothing ran) adds no note here: its
+  // "reply in plain words" rides on the user's own message (CHAT_SUFFIX in
+  // prompt.ts), so the conversation renders the same next turn and the KV
+  // cache holds. A tool turn still gets the full answer note.
+  const chatOnly = !plans && ran === 0 && !failures.length && !denials.length;
+  const fullNote = () =>
     answerNote({
       ran,
       acted,
@@ -623,19 +652,58 @@ export async function runAgent(
       // returned something — that exact deflection shipped (v1.2.0: "I
       // searched the web for tonight's match results", nothing behind it).
       emptySearch: results.includes('No results found.'),
-    }),
-  );
+    });
+  if (!chatOnly) messages.push(fullNote());
   const answerTail = tailLabel(messages);
   const started = Date.now();
   let streamed = '';
-  const res = await engine.generate(
-    messages,
-    (token) => {
-      streamed += token;
-      onEvent({ type: 'token', token });
-    },
-    { disableThinking: true, maxTokens: ANSWER_MAX_TOKENS },
-  );
+
+  /**
+   * One answer generation. Text that opens with "{" is HELD rather than
+   * streamed until it is clear it is not a planner decision, so the user never
+   * sees {"respond": true} flash up even on the turn the retry below fixes.
+   */
+  const answerOnce = async (): Promise<GenerateResult> => {
+    let held = '';
+    let open = false; // decided: this is prose, stream it
+    const res = await engine.generate(
+      messages,
+      (token) => {
+        if (open) {
+          streamed += token;
+          onEvent({ type: 'token', token });
+          return;
+        }
+        held += token;
+        const lead = held.trimStart();
+        if (!lead) return;
+        if (lead[0] !== '{') {
+          open = true;
+          streamed += held;
+          onEvent({ type: 'token', token: held });
+        }
+      },
+      { disableThinking: true, maxTokens: ANSWER_MAX_TOKENS },
+    );
+    // Held JSON-looking text that was not a decision after all (a reply that
+    // genuinely starts with a brace): show it now.
+    if (!open && held.trim() && !looksLikeDecision(held)) {
+      streamed += held;
+      onEvent({ type: 'token', token: held });
+    }
+    return res;
+  };
+
+  let res = await answerOnce();
+  if (looksLikeDecision(res.text)) {
+    // The safety net for the bug above: never show the planner's JSON as a
+    // reply. Ask again with the full instruction in place of the short one.
+    Trace.add('warn', `answer came out as planner JSON, retrying: ${res.text.slice(0, 60)}`);
+    if (chatOnly) messages.push(fullNote());
+    else messages[messages.length - 1] = fullNote();
+    res = await answerOnce();
+    if (looksLikeDecision(res.text)) res = { ...res, text: '' }; // -> salvage below
+  }
   Recorder.generation(
     'answer',
     messages,

@@ -21,8 +21,27 @@ const fs = vi.hoisted(() => {
     pauseAsync: ReturnType<typeof vi.fn>;
     cancelAsync: ReturnType<typeof vi.fn>;
   }[] = [];
-  return { files, downloads, nativeStopHangs: false, platform: 'android' };
+  /** Asset paths present in the APK (the bundled model), and their sizes. */
+  const assets = new Map<string, number>();
+  return { files, downloads, assets, nativeStopHangs: false, platform: 'android' };
 });
+
+// The bundled-model copy (installBundled). Paths come in plain, as RNFS takes
+// them; the fake file system keys on file:// URIs like expo-file-system.
+vi.mock('@dr.pogodin/react-native-fs', () => ({
+  existsAssets: async (path: string) => fs.assets.has(path),
+  copyFileAssets: async (from: string, into: string) => {
+    const size = fs.assets.get(from);
+    if (size === undefined) throw new Error('no asset');
+    fs.files.set('file://' + into, size);
+  },
+  moveFile: async (from: string, to: string) => {
+    const v = fs.files.get('file://' + from);
+    if (v === undefined) throw new Error('ENOENT');
+    fs.files.delete('file://' + from);
+    fs.files.set('file://' + to, v);
+  },
+}));
 
 vi.mock('react-native', () => ({
   Platform: {
@@ -123,6 +142,7 @@ beforeEach(async () => {
   fs.downloads.length = 0;
   fs.nativeStopHangs = false;
   fs.platform = 'android';
+  fs.assets.clear();
   M = await import('./ModelManager');
   await M.init();
   // A single-file catalog model keeps the scenarios readable.
@@ -369,5 +389,75 @@ describe('several models', () => {
     await M.cancelDownload(other.id);
     expect(M.getStatus(spec.id).downloading).toBe(true);
     expect(M.getStatus(other.id).downloading).toBe(false);
+  });
+});
+
+describe('bundled model', () => {
+  const relaunch = async () => {
+    vi.resetModules();
+    M = await import('./ModelManager');
+    await M.init();
+  };
+  const bundled = async () => {
+    const { BUNDLED_MODEL_ID, bundledAssetPath } = await import('./bundled');
+    const b = M.getModel(BUNDLED_MODEL_ID)!;
+    return { b, asset: bundledAssetPath(b.files[0]!.filename) };
+  };
+
+  it('copies the model out of the APK on first launch and makes it active', async () => {
+    const { b, asset } = await bundled();
+    fs.assets.set(asset, 1000);
+    await relaunch();
+    await vi.waitFor(() => expect(M.getActive()?.id).toBe(b.id));
+    expect(M.getStatus(b.id).installed).toBe(true);
+    expect(M.isBundling()).toBe(false);
+    expect(fs.files.has(`file:///doc/models/${b.files[0]!.filename}.part`)).toBe(false);
+  });
+
+  it('leaves someone already using another model alone (no takeover, no extra 1 GB copy)', async () => {
+    const { b, asset } = await bundled();
+    const other = M.allModels().find((m) => m.files.length === 1 && m.id !== b.id)!;
+    fs.files.set(`file:///doc/models/${other.files[0]!.filename}`, 1000);
+    await relaunch();
+    M.setActive(other.id);
+    fs.assets.set(asset, 1000);
+    await relaunch();
+    await tick();
+    expect(M.getActive()?.id).toBe(other.id);
+    expect(M.getStatus(b.id).installed).toBe(false);
+  });
+
+  it('never copies it back after the user deleted it', async () => {
+    const { b, asset } = await bundled();
+    fs.assets.set(asset, 1000);
+    await relaunch();
+    await vi.waitFor(() => expect(M.getStatus(b.id).installed).toBe(true));
+    await M.remove(b);
+    await relaunch();
+    await tick();
+    expect(M.getStatus(b.id).installed).toBe(false);
+    expect(M.isBundling()).toBe(false);
+  });
+
+  it('picking it from the list after a delete copies it from the APK, no network', async () => {
+    const { b, asset } = await bundled();
+    fs.assets.set(asset, 1000);
+    await relaunch();
+    await vi.waitFor(() => expect(M.getStatus(b.id).installed).toBe(true));
+    await M.remove(b);
+    await M.download(b);
+    expect(fs.downloads).toHaveLength(0);
+    expect(M.getStatus(b.id)).toMatchObject({ installed: true, downloading: false });
+    expect(M.getActive()?.id).toBe(b.id);
+    await relaunch(); // and the delete no longer blocks the first-launch copy
+    expect(M.getStatus(b.id).installed).toBe(true);
+  });
+
+  it('does nothing in a build without the asset', async () => {
+    const { b } = await bundled();
+    await relaunch();
+    await tick();
+    expect(M.getStatus(b.id).installed).toBe(false);
+    expect(M.getActive()).toBeNull();
   });
 });

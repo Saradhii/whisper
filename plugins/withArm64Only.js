@@ -4,7 +4,9 @@
 // Applied during prebuild so it survives `expo prebuild --clean`.
 const { withAppBuildGradle, withGradleProperties } = require('@expo/config-plugins');
 
-const ABI = 'arm64-v8a';
+// WHISPER_ABI overrides it for CI's emulator smoke test, which runs on x86_64
+// (GitHub's Android emulators are x86_64; an arm64-only APK will not install).
+const ABI = process.env.WHISPER_ABI || 'arm64-v8a';
 
 function setGradleProperty(config) {
   return withGradleProperties(config, (cfg) => {
@@ -14,6 +16,12 @@ function setGradleProperty(config) {
     );
     if (existing) existing.value = ABI;
     else props.push({ type: 'property', key: 'reactNativeArchitectures', value: ABI });
+    // Expo's default 2 GB heap ran out in :app:mergeReleaseNativeDebugMetadata
+    // on GitHub's ubuntu-26.04 runners (2026-12-03). They have 16 GB.
+    const jvm = props.find((p) => p.type === 'property' && p.key === 'org.gradle.jvmargs');
+    const args = '-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8';
+    if (jvm) jvm.value = args;
+    else props.push({ type: 'property', key: 'org.gradle.jvmargs', value: args });
     return cfg;
   });
 }

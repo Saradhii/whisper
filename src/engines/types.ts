@@ -100,6 +100,12 @@ export interface Engine {
    * generate() simply pays what it pays today.
    */
   prewarm?(messages: AgentMessage[]): Promise<void>;
+  /**
+   * True when the KV cache already begins with this exact system message, so
+   * a turn that starts with it pays only for what follows. Engines that cannot
+   * tell leave it out; callers then assume it is cached.
+   */
+  prefixCached?(system: string): boolean;
   /** Ask an in-flight or queued prewarm to yield. Called at the start of a
    *  real turn, before anything that would queue behind the prewarm. */
   cancelPrewarm?(): void;

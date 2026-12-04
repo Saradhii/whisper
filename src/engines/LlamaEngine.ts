@@ -39,8 +39,12 @@ let loadedFiles: ModelFiles | null = null;
 // which the lifecycle guard treats the same as resident.
 let loading = 0;
 let prewarming = false;
-// Set by a real turn so a prewarm that is still QUEUED does not start at all.
-let prewarmAbort = false;
+// Bumped by every cancelPrewarm(). A prewarm remembers the epoch it was asked
+// for in and is void once it moves on, so a cancel kills EVERY prewarm queued
+// before it. (It used to be a boolean that the next prewarm() call reset to
+// false, which silently revived prewarms a real turn had already cancelled:
+// on the test AVD a first "Hi" waited 66 s behind them.)
+let prewarmEpoch = 0;
 
 // Set while suspended: the model to restore on the next generate()/resume().
 let suspendedSpec: ModelSpec | null = null;
@@ -87,6 +91,25 @@ const SESSION_PATH = (
 ).replace('file://', '');
 const SESSION_META_PATH =
   (FileSystem.cacheDirectory ?? FileSystem.documentDirectory) + 'llama-session.json';
+/** The system message the checkpoint begins with — see `cachedSystem`. */
+const SESSION_SYSTEM_PATH =
+  (FileSystem.cacheDirectory ?? FileSystem.documentDirectory) + 'llama-session-system.txt';
+
+/**
+ * The system message at the head of the KV cache right now.
+ *
+ *   null       nothing usable: a fresh context, or a prefill that was cut off
+ *   string     that exact system message is cached
+ *   undefined  restored from a checkpoint written before this was tracked —
+ *              assumed to be the agent prefix, which is all those builds saved
+ *
+ * Exists so a chat turn can tell whether the 1965-token agent prefix is
+ * already paid for (OBSERVED 2026-12-03: the first "Hi" after a model download
+ * waited 31 s on a real phone for exactly that prefix). See prefixCached().
+ */
+let cachedSystem: string | null | undefined = null;
+const systemOf = (messages: AgentMessage[]) =>
+  messages[0]?.role === 'system' ? messages[0].content : '';
 
 // Builds before the single checkpoint kept a separate ~100 MB prefix snapshot.
 // Nothing reads it any more; reclaim the space once per process.
@@ -397,6 +420,7 @@ async function doLoad(
   ].join('|');
   kvDirty = false;
   kvHasImage = false;
+  cachedSystem = null;
 }
 
 /**
@@ -411,6 +435,8 @@ async function doRestore(): Promise<void> {
   if (stamp !== contextSig) return;
   try {
     await context.loadSession(SESSION_PATH);
+    const sys = await FileSystem.readAsStringAsync(SESSION_SYSTEM_PATH).catch(() => undefined);
+    cachedSystem = sys;
   } catch {
     // Truncated, or reclaimed by the OS — the next completion re-prefills.
   }
@@ -426,6 +452,11 @@ async function doCheckpoint(): Promise<void> {
     // Stamp off first: a save torn by a kill must not be trusted next launch.
     await FileSystem.deleteAsync(SESSION_META_PATH, { idempotent: true }).catch(() => {});
     await context.saveSession(SESSION_PATH, { tokenSize: -1 });
+    if (typeof cachedSystem === 'string') {
+      await FileSystem.writeAsStringAsync(SESSION_SYSTEM_PATH, cachedSystem);
+    } else {
+      await FileSystem.deleteAsync(SESSION_SYSTEM_PATH, { idempotent: true }).catch(() => {});
+    }
     await FileSystem.writeAsStringAsync(SESSION_META_PATH, contextSig);
     kvDirty = false;
   } catch {
@@ -509,6 +540,9 @@ async function doGenerate(
   const keep = await systemKeepTokens(context, messages);
 
   kvDirty = true;
+  // Cut off mid-prefill (stop, error), the head is unknown; on success it is
+  // this prompt's system message.
+  cachedSystem = null;
   const result = await context.completion(
     {
       // Pin the system turn across a context shift (see ctx_shift in
@@ -538,6 +572,7 @@ async function doGenerate(
     },
   );
 
+  cachedSystem = systemOf(messages);
   const t = result.timings;
   return {
     text: result.text.trim(),
@@ -558,7 +593,7 @@ async function doGenerate(
 
 /** Tell speculative work to get out of a real turn's way. */
 function cancelPrewarm(): void {
-  prewarmAbort = true;
+  prewarmEpoch++;
   // Prefill is interruptible at n_batch granularity (see initContext), so this
   // costs the turn at most one batch of somebody else's work — and the tokens
   // the prewarm did evaluate stay in the cache for the turn to reuse.
@@ -604,10 +639,15 @@ export const LlamaEngine: Engine = {
     });
   },
 
+  prefixCached(system) {
+    return cachedSystem === undefined ? !!context : cachedSystem === system;
+  },
+
   prewarm(messages) {
-    prewarmAbort = false;
+    const epoch = prewarmEpoch;
+    const cancelled = () => epoch !== prewarmEpoch;
     return enqueue(async () => {
-      if (!context || prewarmAbort) return; // nothing loaded, or a turn is waiting
+      if (!context || cancelled()) return; // nothing loaded, or a turn cancelled it
       prewarming = true;
       try {
         // n_predict 0 — "evaluate the prompt, generate nothing". Not just a
@@ -625,6 +665,7 @@ export const LlamaEngine: Engine = {
         // slicing used to emulate. Whatever was evaluated before a stop stays
         // cached, and — since this prompt is a prefix of the turn that
         // interrupted it — is exactly what that turn needs next.
+        cachedSystem = null;
         const res = await context.completion({
           messages: messages as RNLlamaOAICompatibleMessage[],
           n_predict: 0,
@@ -632,14 +673,15 @@ export const LlamaEngine: Engine = {
           ...(loadedSpec?.stop ? { stop: loadedSpec.stop } : {}),
         });
         if ((res.timings?.prompt_n ?? 1) > 0) kvDirty = true;
-        // First run on this install/model/build: there is no checkpoint yet,
-        // so write one now rather than waiting for the app to be backgrounded
-        // — otherwise a user who force-quits pays this whole warm-up again.
-        // Later prewarms leave the write to lifecycle.ts.
-        if (!prewarmAbort && contextSig) {
-          const stamp = await FileSystem.readAsStringAsync(SESSION_META_PATH).catch(() => null);
-          if (stamp !== contextSig) await doCheckpoint();
-        }
+        // Only a prewarm that ran to the end has the whole prefix cached.
+        if (!cancelled()) cachedSystem = systemOf(messages);
+        // Write the checkpoint now rather than waiting for the app to be
+        // backgrounded — otherwise a user who force-quits pays this whole
+        // prefill again. Unconditional: the app only prewarms when the prefix
+        // is NOT what the disk restored (a first run, a reclaimed cache, or a
+        // checkpoint that began with another system message), and in each of
+        // those cases the file on disk is the wrong one.
+        if (!cancelled() && contextSig) await doCheckpoint();
       } catch {
         // Best-effort: a warm cache is an optimization, never a requirement.
       } finally {

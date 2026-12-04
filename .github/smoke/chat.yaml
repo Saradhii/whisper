@@ -1,0 +1,101 @@
+# The model is on disk (run.sh waited for it). Back to the chat, send "Hi",
+# then "What up", each after the previous reply has finished. Then kill the app
+# and relaunch it: the system prefix must come back from the disk checkpoint
+# (no second "Preparing" prefill), and a tool request ("battery") must run on
+# that cached prefix.
+#
+# Timed the SAME way on every version of the app, so a baseline build and a
+# current build are comparable: from send to the moment the composer's button
+# stops reading "Stop generating" (the reply is complete). Older builds have
+# no "first word" line, so that cannot be the yardstick. run.sh computes the
+# durations from the timestamps it puts on these steps.
+appId: com.whisper.app
+---
+# stopApp: false keeps the running process, as a user switching back would.
+- launchApp:
+    stopApp: false
+- runFlow:
+    when:
+      visible: "isn't responding"
+    commands:
+      - tapOn: "Wait"
+- runFlow:
+    when:
+      visible: "Delete Llama 3.2 3B Instruct"
+    commands:
+      - back
+- extendedWaitUntil:
+    visible: "Ask anything…"
+    timeout: 1800000
+- takeScreenshot: 03-model-ready
+- tapOn: "Ask anything…"
+- inputText: "Hi"
+- tapOn: "Send message"
+- extendedWaitUntil:
+    visible: "Stop generating"
+    timeout: 15000
+    optional: true
+- extendedWaitUntil:
+    notVisible: "Stop generating"
+    timeout: 900000
+- takeScreenshot: 04-first-reply
+# The reply must be words. Build f3a9b6e answered every chat message with the
+# planner's raw {"respond": true}, and this flow - which only timed replies -
+# passed it.
+- assertNotVisible:
+    text: '.*"respond".*'
+- assertNotVisible:
+    text: '.*\{"tool".*'
+- tapOn: "Ask anything…"
+- inputText: "What up"
+- tapOn: "Send message"
+- extendedWaitUntil:
+    visible: "Stop generating"
+    timeout: 15000
+    optional: true
+- extendedWaitUntil:
+    notVisible: "Stop generating"
+    timeout: 900000
+- takeScreenshot: 04b-second-reply
+# The reply must be words. Build f3a9b6e answered every chat message with the
+# planner's raw {"respond": true}, and this flow - which only timed replies -
+# passed it.
+- assertNotVisible:
+    text: '.*"respond".*'
+- assertNotVisible:
+    text: '.*\{"tool".*'
+# Cold relaunch: a new process, the checkpoint restored from disk.
+- launchApp:
+    stopApp: true
+- runFlow:
+    when:
+      visible: "isn't responding"
+    commands:
+      - tapOn: "Wait"
+- extendedWaitUntil:
+    visible: "Ask anything…"
+    timeout: 900000
+- takeScreenshot: 07-relaunched
+- tapOn: "Ask anything…"
+- inputText: "How much battery do I have left?"
+- tapOn: "Send message"
+- extendedWaitUntil:
+    visible: "Stop generating"
+    timeout: 15000
+    optional: true
+- extendedWaitUntil:
+    notVisible: "Stop generating"
+    timeout: 900000
+- takeScreenshot: 08-tool-reply
+# The battery answer carries the actual level: a percentage, or "full" (the
+# emulator sits at 100% and charging, and run 47352316878 answered "I have a
+# full battery and it's charging." - correct, but no digits).
+- assertVisible:
+    text: '.*(\d+ ?%|[Ff]ull).*'
+# The reply must be words. Build f3a9b6e answered every chat message with the
+# planner's raw {"respond": true}, and this flow - which only timed replies -
+# passed it.
+- assertNotVisible:
+    text: '.*"respond".*'
+- assertNotVisible:
+    text: '.*\{"tool".*'
