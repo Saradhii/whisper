@@ -1,5 +1,8 @@
 # The model is on disk (run.sh waited for it). Back to the chat, send "Hi",
-# then "What up", each after the previous reply has finished.
+# then "What up", each after the previous reply has finished. Then kill the app
+# and relaunch it: the system prefix must come back from the disk checkpoint
+# (no second "Preparing" prefill), and a tool request ("battery") must run on
+# that cached prefix.
 #
 # Timed the SAME way on every version of the app, so a baseline build and a
 # current build are comparable: from send to the moment the composer's button
@@ -18,7 +21,7 @@ appId: com.whisper.app
       - back
 - extendedWaitUntil:
     visible: "Ask anything…"
-    timeout: 600000
+    timeout: 1800000
 - takeScreenshot: 03-model-ready
 - tapOn: "Ask anything…"
 - inputText: "Hi"
@@ -42,3 +45,21 @@ appId: com.whisper.app
     notVisible: "Stop generating"
     timeout: 900000
 - takeScreenshot: 04b-second-reply
+# Cold relaunch: a new process, the checkpoint restored from disk.
+- launchApp:
+    stopApp: true
+- extendedWaitUntil:
+    visible: "Ask anything…"
+    timeout: 900000
+- takeScreenshot: 07-relaunched
+- tapOn: "Ask anything…"
+- inputText: "How much battery do I have left?"
+- tapOn: "Send message"
+- extendedWaitUntil:
+    visible: "Stop generating"
+    timeout: 15000
+    optional: true
+- extendedWaitUntil:
+    notVisible: "Stop generating"
+    timeout: 900000
+- takeScreenshot: 08-tool-reply

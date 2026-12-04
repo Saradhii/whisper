@@ -93,10 +93,18 @@ replies=$(awk '/Input text/ && /COMPLETED/ {t0=$1}
   /"Stop generating" is not visible/ && /COMPLETED/ && t0 {printf "%s%.1fs", sep, $1-t0; sep="; "; t0=0}' \
   "$OUT/chat-steps.txt" 2>/dev/null || true)
 echo "send -> reply complete: ${replies:-not measured}" | tee "$OUT/replies.txt"
+# Launch -> composer usable. The first includes the one-time prefix prefill
+# (minus whatever ran during the 15 s pause above); the second is a cold
+# relaunch, which should only read the checkpoint back.
+readies=$(awk '/Launch app/ && /COMPLETED/ {t0=$1}
+  /"Ask anything…" is visible/ && /COMPLETED/ && t0 {printf "%s%.1fs", sep, $1-t0; sep="; "; t0=0}' \
+  "$OUT/chat-steps.txt" 2>/dev/null || true)
+echo "launch -> ready: ${readies:-not measured}" | tee -a "$OUT/replies.txt"
 {
   echo "### Emulator smoke test"
   echo "- Model download: ${dl_result:-not reached} after ${dl_secs:-?}s"
-  echo "- Send -> reply complete, \"Hi\" then \"What up\" (x86_64 emulator, NOT a phone measurement): ${replies:-not measured}"
+  echo "- Send -> reply complete, \"Hi\", \"What up\", then battery after a cold relaunch (x86_64 emulator, NOT a phone measurement): ${replies:-not measured}"
+  echo "- Launch -> ready (first load incl. one-time prefill; then cold relaunch): ${readies:-not measured}"
   echo "- The app's own timing lines, if this build has them: ${timing:-none}"
 } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 

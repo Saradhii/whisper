@@ -27,7 +27,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 
 import { runAgent, type AgentEvent } from '@/src/agent/loop';
-import { localDate, toolPromptReserve } from '@/src/agent/prompt';
+import { agentPrefix, localDate, toolPromptReserve } from '@/src/agent/prompt';
 import { TOOLS } from '@/src/agent/tools';
 import * as Trace from '@/src/agent/trace';
 import Composer from '@/src/chat/Composer';
@@ -145,6 +145,8 @@ export default function Chat() {
   // Keyed by model id (like loadState) so switching models resets the readout
   // without a synchronous setState in the load effect.
   const [loadProgress, setLoadProgress] = useState<{ id: string; p: number } | null>(null);
+  // Set while the one-time prefix prefill runs after a load (see the load effect).
+  const [preparing, setPreparing] = useState<string | null>(null);
   const [input, setInput] = useState('');
   const [image, setImage] = useState<string | null>(null);
   // Height of the composer surface, so the jump button can clear it.
@@ -255,8 +257,28 @@ export default function Chat() {
       .load(spec, ModelManager.filePaths(spec), (p) => {
         if (!cancelled) setLoadProgress({ id: spec.id, p });
       })
-      .then(() => {
+      .then(async () => {
         if (cancelled) return;
+        // The agent's system prefix (~1920 tokens, ~30 s on a phone) is
+        // evaluated HERE, once, while the screen says so — never behind a
+        // message. It is checkpointed right after and restored from disk on
+        // every later load (LlamaEngine doRestore), so this runs once per
+        // install/model, or again if the OS reclaims the cache dir. Every turn
+        // then starts on a cached prefix: chat pays only its own ~90 tokens.
+        // (Doing it in the background instead made sent messages wait for the
+        // prefill to reach a batch boundary: minutes on the test AVD.)
+        const engine = engineFor(spec);
+        const prefix = agentPrefix(TOOLS);
+        if (spec.tools && engine.prefixCached?.(prefix[0]!.content) === false) {
+          // load() resolves before the checkpoint restore (its own queue entry),
+          // so "not cached" here usually means "not restored YET": the prewarm
+          // queues behind the restore and finds the prefix already there,
+          // costing a few tokens. Only say "preparing" if it is really slow.
+          const slow = setTimeout(() => !cancelled && setPreparing(spec.id), 1500);
+          await engine.prewarm?.(prefix);
+          clearTimeout(slow);
+          if (cancelled) return;
+        }
         setLoadState({ id: spec.id });
       })
       .catch((e: unknown) => {
@@ -776,9 +798,11 @@ export default function Chat() {
         <View style={styles.center}>
           <ActivityIndicator />
           <Text style={styles.hint}>
-            {loadProgress?.id === activeId
-              ? `loading model… ${Math.round(loadProgress.p * 100)}%`
-              : 'loading model…'}
+            {preparing === activeId
+              ? 'Preparing the model (first time only, about 30 s)…'
+              : loadProgress?.id === activeId
+                ? `loading model… ${Math.round(loadProgress.p * 100)}%`
+                : 'loading model…'}
           </Text>
         </View>
       ) : (

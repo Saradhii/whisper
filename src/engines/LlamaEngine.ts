@@ -675,14 +675,13 @@ export const LlamaEngine: Engine = {
         if ((res.timings?.prompt_n ?? 1) > 0) kvDirty = true;
         // Only a prewarm that ran to the end has the whole prefix cached.
         if (!cancelled()) cachedSystem = systemOf(messages);
-        // First run on this install/model/build: there is no checkpoint yet,
-        // so write one now rather than waiting for the app to be backgrounded
-        // — otherwise a user who force-quits pays this whole warm-up again.
-        // Later prewarms leave the write to lifecycle.ts.
-        if (!cancelled() && contextSig) {
-          const stamp = await FileSystem.readAsStringAsync(SESSION_META_PATH).catch(() => null);
-          if (stamp !== contextSig) await doCheckpoint();
-        }
+        // Write the checkpoint now rather than waiting for the app to be
+        // backgrounded — otherwise a user who force-quits pays this whole
+        // prefill again. Unconditional: the app only prewarms when the prefix
+        // is NOT what the disk restored (a first run, a reclaimed cache, or a
+        // checkpoint that began with another system message), and in each of
+        // those cases the file on disk is the wrong one.
+        if (!cancelled() && contextSig) await doCheckpoint();
       } catch {
         // Best-effort: a warm cache is an optimization, never a requirement.
       } finally {
