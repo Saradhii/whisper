@@ -91,6 +91,31 @@ Every pull request also installs the app on an emulator and uses it
 (`.github/smoke`): downloads the model, chats, sets an alarm, relaunches. The
 screenshots are in the `smoke-results` artifact.
 
+### Measured
+
+Gemma 4 E2B on the CPU of a 4-core cloud machine, 2026-12-22, in seconds:
+first response / finished. The old engine ran on the same kind of machine with
+Qwen3 1.7B and much the same requests ([archive](archive/perf/turn-bench.md)).
+Its first response is the first word; the new one's can also be the tool the user
+sees being used, so for actions compare the finished times.
+
+| | old engine | this one |
+|---|---|---|
+| greeting | 0.8 / 4.5 | 0.4 / 0.8 |
+| a fact | 3.1 / 4.1 | 0.5 / 1.8 |
+| battery | 5.6 / 7.3 | 0.8 / 0.9 |
+| alarm | 8.0 / 9.4 | 0.8 / 1.4 |
+| what is on tomorrow | 10.6 / 12.8 | 0.7 / 2.9 |
+| web search | 8.4 / 11.1 | 1.0 / 3.2 |
+
+The search itself takes no time here, it is a pretend one. **These are not phone
+numbers.**
+
+Of the 30 requests that the instructions were not tuned for, 26 went as
+intended, and 25 at the app's temperature. The misses: a reminder in place of an
+alarm for a nap, more brightness in place of the torch, a needless look at the
+location, a needless web search.
+
 On a real phone, Settings, Activity & speed shows the time to the first word and
 the tokens per second of each turn. The same lines are in the system log:
 

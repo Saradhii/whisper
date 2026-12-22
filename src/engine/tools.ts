@@ -76,7 +76,12 @@ const need = (a: ToolArgs, key: string, question: string): string => {
 
 function time(a: ToolArgs, now: Date, heard: string, purpose: Purpose, question: string): Date {
   if (!mentionsTime(heard)) throw new AskUser(question);
-  const w = parseWhen(text(a, 'when'), now, purpose);
+  let w = parseWhen(text(a, 'when'), now, purpose);
+  // "Noon" said after noon is tomorrow's, but the model likes to add a "today".
+  const today = /\b(?:today|tonight|this (?:morning|afternoon|evening))\b/gi;
+  if (w?.hasTime && w.date < now && heard.search(today) < 0) {
+    w = parseWhen(text(a, 'when').replace(today, ''), now, purpose);
+  }
   // "now" is what the model fills in when the user gave no time.
   if (!w?.hasTime || +w.date === +now) throw new AskUser(question);
   if (w.date <= now) throw new AskUser(`That time, ${sayWhen(w.date, now)}, has already passed. What time should I use?`);

@@ -158,6 +158,13 @@ describe('before acting', () => {
     expect((await t.a.ask('5:45 am', t.hooks)).text).toBe('Alarm set for tomorrow at 5:45 AM.');
   });
 
+  it('takes the next noon when the "today" was made up', async () => {
+    const t = await setup();
+    t.model.says(call('set_alarm', { when: 'today at noon' }), call('set_alarm', { when: 'today at noon' }));
+    expect((await t.a.ask('I need an alarm for noon', t.hooks)).text).toBe('Alarm set for tomorrow at 12:00 PM.');
+    expect((await t.a.ask('An alarm for noon today', t.hooks)).text).toMatch(/already passed/);
+  });
+
   it('shows a draft instead of emailing an address nobody gave', async () => {
     const t = await setup();
     t.model.says(call('send_email', { to: 'boss@example.com', subject: 'Day off', body: 'May I have Friday off?' }));
