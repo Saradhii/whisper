@@ -1,10 +1,14 @@
 # Downloading a model
 
 A model is one file of 2.3 GB or more. The download is native
-(`modules/whisper-download/`) and does not need the app: it goes on off screen,
-with the screen off, and after the app or the phone was restarted. A
-notification shows how far it is, has a Pause button, and gives way to another
-one when the model is ready.
+(`modules/whisper-download/`) and does not need the app: it goes on off screen
+and with the screen off. When the app is killed it goes on by itself or, at the
+latest, once the app is opened again. A notification shows how far it is, has a
+Pause button, and gives way to another one when the model is ready.
+
+After a restart of the phone, Android 14 and later should go on by themselves
+(the job is persisted), older versions once the app is opened. Nobody has tried
+that yet.
 
 | | |
 |---|---|
@@ -49,4 +53,6 @@ one when the model is ready.
 expires links, sends the wrong thing or disappears (needs Gradle and JDK 17).
 `.github/smoke/background.sh` does the rest on emulators with Android 14 and 13:
 leaves the app, puts the phone into deep sleep, pauses and resumes from the
-notification, takes Wi-Fi away, kills the app, and finishes off screen.
+notification, takes Wi-Fi away, kills the app, and finishes off screen. The
+emulator gets its line through `.github/smoke/slow.py`, which lets 4 MB/s
+through, so that the download is still running at every step.
