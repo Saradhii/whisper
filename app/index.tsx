@@ -155,6 +155,7 @@ export default function Chat() {
 
   const active = ModelManager.getActive();
   const activeId = active?.id ?? null;
+  const coming = active ? undefined : ModelManager.allModels().find((m) => ModelManager.getStatus(m.id).downloading);
   const mine = engine?.id === activeId ? engine : null;
   const ready = mine?.phase === 'ready';
   const loadError = mine?.phase === 'failed' ? mine.error : null;
@@ -564,7 +565,7 @@ export default function Chat() {
           <View style={styles.statusRow}>
             <Text style={styles.subtitle} numberOfLines={1}>
               {!active
-                ? 'no model installed'
+                ? coming ? 'model on its way' : 'no model installed'
                 : loadError
                   ? 'load failed'
                   : ready
@@ -613,14 +614,16 @@ export default function Chat() {
             <View style={styles.onboardRow}>
               <Ionicons name="download-outline" size={20} color={colors.primary} />
               <Text style={styles.onboardText}>
-                {hadOldModels
+                {coming
+                  ? `${coming.name} is on its way: ${Math.floor(ModelManager.getStatus(coming.id).progress * 100)} %. You can leave the app. A notification tells you when it is ready.`
+                  : hadOldModels
                   ? 'This version has a new, much faster engine, and it needs a new model: one 2.3 GB download, best over Wi-Fi.'
                   : 'First it needs a model: one 2.3 GB download, best over Wi-Fi.'}
               </Text>
             </View>
           </View>
           <Touchable style={styles.cta} onPress={() => router.push('/models')}>
-            <Text style={styles.ctaText}>Choose a model</Text>
+            <Text style={styles.ctaText}>{coming ? 'Show the download' : 'Choose a model'}</Text>
           </Touchable>
         </View>
       ) : loadError ? (
@@ -783,6 +786,7 @@ export default function Chat() {
           busy={busy}
           ready={canSend}
           modelName={active?.name ?? null}
+          modelComing={!!coming}
           onPressModel={() => router.push('/models')}
           image={image}
           onPickImage={() => void pickImage()}

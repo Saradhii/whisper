@@ -1,0 +1,17 @@
+# With the notification shade open: the Pause button of the download.
+appId: com.whisper.app
+---
+- runFlow:
+    when:
+      notVisible: "Pause"
+    commands:
+      - tapOn:
+          id: "android:id/expand_button"
+          below: "Silent" # the section it is in; other apps may be above
+          optional: true
+- takeScreenshot: pause-1
+- tapOn: "Pause"
+- extendedWaitUntil:
+    visible: "Gemma 4 E2B: paused"
+    timeout: 10000
+- takeScreenshot: pause-2

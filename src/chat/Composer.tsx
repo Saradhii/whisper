@@ -57,6 +57,8 @@ export type ComposerProps = {
 
   /** Active model's display name, for the chip. */
   modelName: string | null;
+  /** There is none yet, but it is being downloaded. */
+  modelComing: boolean;
   onPressModel: () => void;
 
   /** Attachment. `onPickImage` is null for a model without vision, which
@@ -127,6 +129,7 @@ export default function Composer({
   busy,
   ready,
   modelName,
+  modelComing,
   onPressModel,
   image,
   onPickImage,
@@ -219,7 +222,7 @@ export default function Composer({
               value={value}
               onChangeText={onChangeText}
               placeholder={
-                transcribing ? 'Transcribing…' : ready ? 'Ask anything…' : modelName ? 'Loading…' : 'Choose a model to start'
+                transcribing ? 'Transcribing…' : ready ? 'Ask anything…' : modelName ? 'Loading…' : modelComing ? 'Once the model is here…' : 'Choose a model to start'
               }
               placeholderTextColor={colors.textFaint}
               editable={ready && !busy}

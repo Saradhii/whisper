@@ -1,0 +1,8 @@
+# With the notification shade open: the download has finished.
+appId: com.whisper.app
+---
+- tapOn: "Gemma 4 E2B is ready"
+- extendedWaitUntil:
+    visible: "Delete Gemma 4 E2B|Ask anything…"
+    timeout: 30000
+- takeScreenshot: ready
