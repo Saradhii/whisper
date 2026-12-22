@@ -1,0 +1,21 @@
+# With the notification shade open: the Resume button leads to the Models
+# screen and goes on. From there, one step back is the chat.
+appId: com.whisper.app
+---
+- tapOn: "Resume"
+- extendedWaitUntil:
+    visible: "You can leave the app.*"
+    timeout: 20000
+- extendedWaitUntil:
+    visible: ".*/s · .* left"
+    timeout: 30000
+- takeScreenshot: resumed
+- tapOn: "Chat"
+- extendedWaitUntil:
+    visible: ".*is on its way.*"
+    timeout: 10000
+- takeScreenshot: back-in-chat
+- tapOn: "Show the download"
+- extendedWaitUntil:
+    visible: "Pause download of Gemma 4 E2B"
+    timeout: 10000
