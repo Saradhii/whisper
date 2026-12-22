@@ -14,7 +14,7 @@ import { setTorch } from '@/src/torch/Torch';
 
 import { isEmail, isNumber, pickPerson, searchTerms, type Person } from './contacts';
 import { act, AskUser, describeEvents, handOver, mediaMatches, said, type Device } from './tools';
-import { cap, excerpt, htmlToText, parseSearchResults, searchSummary } from './web';
+import { cap, excerpt, htmlToText, isRefusal, parseSearchResults, searchSummary } from './web';
 import { sayDay } from './when';
 
 const SEARCH_TIMEOUT_MS = 10_000;
@@ -211,9 +211,11 @@ export const device: Device = {
   },
 
   async web_search({ query }) {
-    const results = parseSearchResults(
-      await get(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, SEARCH_TIMEOUT_MS),
-    );
+    const html = await get(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, SEARCH_TIMEOUT_MS);
+    const results = parseSearchResults(html);
+    if (!results.length && isRefusal(html)) {
+      throw new Error('The search site wants to check that a person is searching, so it gave no results. Try again later.');
+    }
     const page = results[0]
       ? await get(results[0].url, FIRST_RESULT_TIMEOUT_MS).then(htmlToText).catch(() => null)
       : null;

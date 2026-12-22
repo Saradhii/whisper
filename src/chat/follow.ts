@@ -25,3 +25,13 @@ export function follows(was: boolean, before: Scroll | null, now: Scroll): boole
   const movedUp = before !== null && now.y < before.y - 1 && now.view === before.view && now.content >= before.content;
   return was && !movedUp;
 }
+
+/**
+ * Go to the very end. The list's own scrollToEnd leaves out the padding below
+ * the last row and works with sizes from before the latest change: the buttons
+ * of a card ended up half hidden. The scroll view underneath knows better.
+ */
+export function scrollToEnd(list: { getScrollResponder(): unknown } | null, animated: boolean): void {
+  const view = list?.getScrollResponder() as { scrollToEnd(o: { animated: boolean }): void } | null | undefined;
+  view?.scrollToEnd({ animated });
+}

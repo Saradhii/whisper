@@ -46,11 +46,12 @@ export function summary(reply: Reply, totalMs: number): string {
   return `[engine] turn ${totalMs}ms${reply.stopped ? ' stopped' : ''}: ${steps.join(' | ')}`;
 }
 
-export function loaded(model: string, info: LoadInfo): void {
-  console.log(`[engine] loaded on ${info.backend} in ${info.ms}ms${info.gpuError ? ` (GPU: ${info.gpuError})` : ''}`);
+/** `readyMs` includes reading the instructions, which is most of it on a CPU. */
+export function loaded(model: string, info: LoadInfo, readyMs: number): void {
+  console.log(`[engine] ready on ${info.backend} in ${readyMs}ms, model ${info.ms}ms${info.gpuError ? ` (GPU: ${info.gpuError})` : ''}`);
   add({
     title: `Loaded ${model} on the ${info.backend.toUpperCase()}`,
-    totalMs: info.ms,
+    totalMs: readyMs,
     ...(info.gpuError ? { detail: `The GPU was not used: ${info.gpuError}` } : {}),
     steps: [],
   });

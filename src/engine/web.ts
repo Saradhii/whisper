@@ -121,6 +121,9 @@ export function excerpt(text: string, query: string, max = 600): string {
 
 const site = (url: string): string => /^https?:\/\/(?:www\.)?([^/?#]+)/i.exec(url)?.[1] ?? url;
 
+/** The page DuckDuckGo shows instead of results when it suspects a robot. */
+export const isRefusal = (html: string): boolean => /anomaly[-_]modal|anomaly\.js|challenge-form/i.test(html);
+
 /** What the model reads after a search. `page` is the text of the first result. */
 export function searchSummary(query: string, results: SearchResult[], page: string | null): string {
   if (!results.length) return `The search for “${query}” found nothing.`;

@@ -58,13 +58,14 @@ export async function ensureLoaded(spec: ModelSpec): Promise<void> {
   if (status?.id === spec.id && status.phase !== 'failed') return;
   const mine: EngineStatus = { id: spec.id, phase: 'loading' };
   setStatus(mine);
+  const from = Date.now();
   try {
     const info = await assistant.load(
       { modelPath: ModelManager.filePath(spec), contextTokens: spec.contextTokens, drafter: true, vision: true },
       Settings.init().then(preferences),
     );
     if (status !== mine) return; // another model was asked for meanwhile
-    Trace.loaded(spec.name, info);
+    Trace.loaded(spec.name, info, Date.now() - from);
     setStatus({ id: spec.id, phase: 'ready', info });
   } catch (e) {
     if (status === mine) setStatus({ id: spec.id, phase: 'failed', error: e instanceof Error ? e.message : String(e) });

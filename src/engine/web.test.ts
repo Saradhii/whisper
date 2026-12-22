@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { cap, excerpt, htmlToText, parseSearchResults, searchSummary } from './web';
+import { cap, excerpt, htmlToText, isRefusal, parseSearchResults, searchSummary } from './web';
 
 // A real DuckDuckGo response, saved 2026-08-29 for the query "Tonight's match
 // result". Committed rather than fetched so the suite stays offline and
@@ -141,3 +141,10 @@ describe('cap', () => {
 // redesign — the day they rename `result__snippet`, every test above keeps
 // passing and the tool silently returns bare links again. Only a live request
 // catches that, which cannot live in `npm run check`. See web.live.test.ts.
+
+describe('isRefusal', () => {
+  it('knows the page that asks whether you are a person', () =>
+    expect(isRefusal('<form id="challenge-form" action="//duckduckgo.com/anomaly.js"><div class="anomaly-modal__title">')).toBe(true));
+  it('does not take an empty result for one', () =>
+    expect(isRefusal('<div class="no-results">No results found for anomaly detection</div>')).toBe(false));
+});

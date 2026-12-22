@@ -88,6 +88,8 @@ fi
 
 adb shell "ls -la /data/data/$APP/files/models/ /data/data/$APP/cache/engine/" > "$OUT/files.txt" 2>&1 || true
 adb shell dumpsys meminfo "$APP" > "$OUT/meminfo.txt" 2>&1 || true
+# To make sense of the speed: without AVX the model runs several times slower.
+adb shell "grep -m2 -E 'model name|flags' /proc/cpuinfo" > "$OUT/cpu.txt" 2>&1 || true
 # The app logs what every load and turn cost (src/engine/trace.ts).
 grep -a -o '\[engine\].*' "$OUT/logcat.txt" | sed "s/'$//" > "$OUT/engine.txt" || true
 cat "$OUT/engine.txt"

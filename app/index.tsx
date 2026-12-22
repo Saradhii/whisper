@@ -36,7 +36,7 @@ import {
   UserBubble,
 } from '@/src/chat/MessageRows';
 import type { ThinkingPhase } from '@/src/chat/orbPhase';
-import { follows, type Scroll } from '@/src/chat/follow';
+import { follows, scrollToEnd, type Scroll } from '@/src/chat/follow';
 import type { Hooks } from '@/src/engine/assistant';
 import * as Engine from '@/src/engine/runtime';
 import { Touchable, useTheme, useThemedStyles, type Colors } from '@/src/theme';
@@ -198,7 +198,7 @@ export default function Chat() {
     Engine.openStoredChat();
     followRef.current = true; // a chat opens at its end
     scrollRef.current = null;
-    listRef.current?.scrollToEnd({ animated: false });
+    scrollToEnd(listRef.current, false);
   }, [convId]);
 
   // Keep the screen on while a reply is being written.
@@ -485,7 +485,7 @@ export default function Chat() {
     setShowJump(!followRef.current);
   };
   const toEnd = () => {
-    if (followRef.current) listRef.current?.scrollToEnd({ animated: false });
+    if (followRef.current) scrollToEnd(listRef.current, false);
   };
   const followAgain = () => {
     followRef.current = true;
@@ -493,7 +493,7 @@ export default function Chat() {
   };
   const jumpToEnd = () => {
     followAgain();
-    listRef.current?.scrollToEnd({ animated: true });
+    scrollToEnd(listRef.current, true);
   };
 
   // Read a reply aloud. Stable, and reads the voice from the store at call
@@ -564,7 +564,7 @@ export default function Chat() {
             </Text>
           </View>
         </View>
-        {active && ready ? (
+        {canSend ? (
           <Touchable
             style={styles.headerIcon}
             onPress={() => router.push('/live')}
