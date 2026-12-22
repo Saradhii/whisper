@@ -1,5 +1,8 @@
 # Whisper — production roadmap
 
+> Written for the engine Whisper had before 2.0. The product direction stands; for
+> how the assistant works now see [engine.md](engine.md).
+
 **Positioning:** the private voice assistant that works in flight mode. Voice-first,
 acts on your phone through structured tools, remembers you, and provably sends
 nothing anywhere.

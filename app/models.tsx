@@ -1,5 +1,5 @@
 // Model management screen: download / cancel / delete models, pick the active
-// one, and register custom GGUF URLs (e.g. any model from Hugging Face).
+// one, and add other builds of Gemma 4 by link.
 import * as Device from 'expo-device';
 import * as FileSystem from 'expo-file-system/legacy';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
@@ -17,17 +17,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Ionicons } from '@expo/vector-icons';
 
-import { unloadAll } from '@/src/engines';
-import {
-  CATALOG,
-  formatBytes,
-  sizeTier,
-  TIER_HINT,
-  TIER_LABEL,
-  TIER_ORDER,
-  type ModelSpec,
-  type SizeTier,
-} from '@/src/models/catalog';
+import * as Engine from '@/src/engine/runtime';
+import { formatBytes, isShortOfMemory, type ModelSpec } from '@/src/models/catalog';
 import * as ModelManager from '@/src/models/ModelManager';
 import { Touchable, useTheme, useThemedStyles, type Colors } from '@/src/theme';
 
@@ -38,15 +29,7 @@ export default function Models() {
   const version = useSyncExternalStore(ModelManager.subscribe, ModelManager.getVersion);
 
   const [freeDisk, setFreeDisk] = useState<number | null>(null);
-  // Which size groups are expanded. Derived, not hard-coded: this used to open
-  // 'medium' with a comment claiming that is "where the suggested models live",
-  // and it had stopped being true — Llama 3.2 3B is suggested and 1.9 GB, so it
-  // buckets into Mini and a recommendation nobody could see without expanding a
-  // collapsed group. Open whatever tier a suggested model actually lands in, so
-  // a size change to the catalog cannot hide one again.
-  const [openTiers, setOpenTiers] = useState<Set<SizeTier>>(
-    () => new Set(CATALOG.filter((m) => m.suggested).map((m) => sizeTier(m.sizeBytes))),
-  );
+  const [old, setOld] = useState({ models: 0, bytes: 0 });
   const deviceRam = Device.totalMemory;
 
   useEffect(() => {
@@ -55,6 +38,7 @@ export default function Models() {
   // Refresh the free-space readout whenever models change on disk.
   useEffect(() => {
     FileSystem.getFreeDiskStorageAsync().then(setFreeDisk).catch(() => {});
+    ModelManager.oldFiles().then(setOld).catch(() => {});
   }, [version]);
 
   // Multi-GB downloads die with the screen (no foreground service) — keep it
@@ -93,11 +77,22 @@ export default function Models() {
         text: 'Delete',
         style: 'destructive',
         onPress: async () => {
-          if (active?.id === spec.id) await unloadAll(); // free native memory first
+          if (active?.id === spec.id) await Engine.release(); // free native memory first
           await ModelManager.remove(spec);
         },
       },
     ]);
+  };
+
+  const confirmRemoveOld = () => {
+    Alert.alert(
+      'Delete old files?',
+      `Models from earlier versions of Whisper${old.models ? '' : ', and test recordings,'} do not work with this one. Deleting them frees ${formatBytes(old.bytes)}. Your chats are kept.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete', style: 'destructive', onPress: () => void ModelManager.removeOldFiles() },
+      ],
+    );
   };
 
   const runDownload = (spec: ModelSpec) => {
@@ -146,55 +141,37 @@ export default function Models() {
       </View>
 
       <ScrollView contentContainerStyle={[styles.listContent, { paddingBottom: insets.bottom + 24 }]}>
-        {TIER_ORDER.map((tier) => {
-          const models = ModelManager.allModels().filter((m) => sizeTier(m.sizeBytes) === tier);
-          if (!models.length) return null;
-          const installed = models.filter((m) => ModelManager.getStatus(m.id).installed).length;
-          const open = openTiers.has(tier);
-          return (
-            <View key={tier} style={styles.group}>
+        {old.bytes > 0 ? (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Free up {formatBytes(old.bytes)}</Text>
+            <Text style={styles.cardDesc}>
+              Files from the previous engine are still on this phone. This version cannot use them.
+            </Text>
+            <View style={styles.actions}>
               <Touchable
-                style={styles.groupHeader}
-                onPress={() =>
-                  setOpenTiers((prev) => {
-                    const next = new Set(prev);
-                    if (next.has(tier)) next.delete(tier);
-                    else next.add(tier);
-                    return next;
-                  })
-                }>
-                <View style={styles.flex}>
-                  <Text style={styles.groupTitle}>{TIER_LABEL[tier]}</Text>
-                  <Text style={styles.groupHint}>
-                    {TIER_HINT[tier]} · {models.length} model{models.length > 1 ? 's' : ''}
-                    {installed ? ` · ${installed} installed` : ''}
-                  </Text>
-                </View>
-                <Ionicons
-                  name={open ? 'chevron-up' : 'chevron-down'}
-                  size={20}
-                  color={colors.primary}
-                />
+                style={styles.btnGhost}
+                onPress={confirmRemoveOld}
+                accessibilityRole="button"
+                accessibilityLabel="Delete old files">
+                <Text style={styles.btnDanger}>Delete old files</Text>
               </Touchable>
-              {open
-                ? models.map((item) => (
-                    <ModelRow
-                      key={item.id}
-                      spec={item}
-                      status={ModelManager.getStatus(item.id)}
-                      isActive={active?.id === item.id}
-                      deviceRam={deviceRam}
-                      onDownload={() => startDownload(item)}
-                      onPause={() => void ModelManager.pauseDownload(item.id)}
-                      onCancel={() => confirmCancel(item)}
-                      onDelete={() => confirmDelete(item)}
-                      onUse={() => ModelManager.setActive(item.id)}
-                    />
-                  ))
-                : null}
             </View>
-          );
-        })}
+          </View>
+        ) : null}
+        {ModelManager.allModels().map((item) => (
+          <ModelRow
+            key={item.id}
+            spec={item}
+            status={ModelManager.getStatus(item.id)}
+            isActive={active?.id === item.id}
+            deviceRam={deviceRam}
+            onDownload={() => startDownload(item)}
+            onPause={() => void ModelManager.pauseDownload(item.id)}
+            onCancel={() => confirmCancel(item)}
+            onDelete={() => confirmDelete(item)}
+            onUse={() => ModelManager.setActive(item.id)}
+          />
+        ))}
         <AddCustomModel />
       </ScrollView>
     </View>
@@ -203,7 +180,7 @@ export default function Models() {
 
 // Memoized on data props (callbacks are recreated per parent render but close
 // over the same stable spec, so they're excluded from the comparison) — during
-// a download only the downloading row re-renders, not all 8+ cards.
+// a download only the downloading row re-renders.
 const ModelRow = memo(
   function ModelRow({
     spec,
@@ -228,7 +205,7 @@ const ModelRow = memo(
   }) {
     const { colors } = useTheme();
     const styles = useThemedStyles(createStyles);
-    const ramRisk = !!deviceRam && spec.minRamBytes > 0 && spec.minRamBytes > deviceRam;
+    const ramRisk = isShortOfMemory(spec, deviceRam);
 
   return (
     <View style={styles.card}>
@@ -246,16 +223,6 @@ const ModelRow = memo(
       <Text style={styles.cardDesc}>{spec.description}</Text>
       <Text style={styles.cardMeta}>
         {spec.sizeBytes > 0 ? `${formatBytes(spec.sizeBytes)} download` : 'size unknown'}
-        {spec.vision ? ' · vision' : ''}
-        {/* Whether a model can act on the phone is the difference between the
-            assistant the onboarding screen promises and one that only talks
-            about alarms — but it lived nowhere in this list, so two cards
-            reading "Recommended" looked interchangeable. Say it on both sides:
-            "· tools" mirrors the chat header's badge, and "· chat only" spells
-            out the absence rather than leaving it to be inferred. Custom models
-            are exempt — they never declare `tools`, and we have not tested
-            them, so silence there is honest and "chat only" would not be. */}
-        {spec.tools ? ' · tools' : spec.custom ? '' : ' · chat only'}
         {spec.minRamBytes > 0 ? ` · needs ${formatBytes(spec.minRamBytes)}+ RAM` : ''}
       </Text>
       {ramRisk ? (
@@ -354,14 +321,12 @@ function AddCustomModel() {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
   const [modelUrl, setModelUrl] = useState('');
-  const [mmprojUrl, setMmprojUrl] = useState('');
 
   const add = () => {
     try {
-      ModelManager.addCustom({ name, modelUrl, mmprojUrl: mmprojUrl || undefined });
+      ModelManager.addCustom({ name, url: modelUrl });
       setName('');
       setModelUrl('');
-      setMmprojUrl('');
     } catch (e) {
       Alert.alert('Invalid model', e instanceof Error ? e.message : String(e));
     }
@@ -379,12 +344,12 @@ function AddCustomModel() {
   return (
     <View style={styles.card}>
       <Touchable style={styles.advancedRow} onPress={() => setOpen(false)} hitSlop={8}>
-        <Text style={styles.cardTitle}>Add custom GGUF</Text>
+        <Text style={styles.cardTitle}>Add a model</Text>
         <Ionicons name="chevron-down" size={16} color={colors.text} />
       </Touchable>
       <Text style={styles.cardDesc}>
-        Paste direct .gguf links from Hugging Face (use the “resolve/main” download URL). Add a
-        mmproj link to enable vision.
+        For other builds of Gemma 4, such as fine-tuned ones. Paste the direct link to a .litertlm
+        file on Hugging Face (the one with “resolve/main” in it).
       </Text>
       <TextInput
         style={styles.input}
@@ -397,16 +362,7 @@ function AddCustomModel() {
         style={styles.input}
         value={modelUrl}
         onChangeText={setModelUrl}
-        placeholder="Model .gguf URL"
-        placeholderTextColor={colors.textFaint}
-        autoCapitalize="none"
-        autoCorrect={false}
-      />
-      <TextInput
-        style={styles.input}
-        value={mmprojUrl}
-        onChangeText={setMmprojUrl}
-        placeholder="mmproj .gguf URL (optional, for vision)"
+        placeholder="Link to the .litertlm file"
         placeholderTextColor={colors.textFaint}
         autoCapitalize="none"
         autoCorrect={false}
@@ -433,31 +389,12 @@ const createStyles = (colors: Colors) =>
     back: { color: colors.primary, fontSize: 15 },
     title: { color: colors.text, fontSize: 18, fontWeight: '700' },
     subtitle: { color: colors.textSecondary, fontSize: 12, marginTop: 2 },
-    flex: { flex: 1 },
     listContent: { padding: 12, gap: 14 },
-    group: {
-      borderWidth: 1.5,
-      borderColor: colors.borderStrong,
-      borderRadius: 16,
-      overflow: 'hidden',
-      gap: 10,
-      paddingBottom: 2,
-    },
-    groupHeader: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      paddingHorizontal: 14,
-      paddingVertical: 12,
-      backgroundColor: colors.primarySoft,
-    },
-    groupTitle: { color: colors.text, fontSize: 15, fontWeight: '700' },
-    groupHint: { color: colors.textSecondary, fontSize: 12, marginTop: 2 },
     card: {
       backgroundColor: colors.surface,
       borderRadius: 14,
       padding: 14,
       gap: 6,
-      marginHorizontal: 10,
     },
     suggestedTag: {
       flexDirection: 'row',

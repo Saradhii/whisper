@@ -15,7 +15,7 @@ module.exports = regexpReady.then((regexp) =>
   // Regex defects are their own bug class and they fail silently: a bad pattern
   // is still valid JavaScript, still returns a plausible-looking result, and
   // still passes a test that only counts the rows it produced. The recommended
-  // set is what caught the quadratic tag-stripper in agent/parse.ts and the
+  // set is what caught the quadratic tag-stripper in the old page parser and the
   // quadratic sentence splitter in voice/tts — both on paths that parse
   // attacker- or model-supplied text on the JS thread.
   //
@@ -32,7 +32,7 @@ module.exports = regexpReady.then((regexp) =>
     rules: {
       // `any` disables checking exactly where bugs congregate (native/model
       // boundaries). Foreign data must be parsed via zod instead — see
-      // src/engines/toolcalls.ts for the pattern.
+      // src/models/ModelManager.ts for the pattern.
       '@typescript-eslint/no-explicit-any': 'error',
       // Not in regexp's recommended set, and it is the rule that caught the
       // quadratic `<[^>]+>` tag stripper — the one reachable from any page the

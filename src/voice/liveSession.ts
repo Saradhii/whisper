@@ -5,7 +5,7 @@
 //        transcribing and thinking; released only while a reply plays)
 //     → endpointer (endpointer.ts: when did the user start / stop talking)
 //     → whisper (SpeechService.transcribe)
-//     → the active llama model (bounded history, short spoken replies)
+//     → the assistant (the same one as in chat, told to keep it short)
 //     → TTS, sentence by sentence while the reply streams
 //     → back to listening.
 //
@@ -20,8 +20,7 @@
 import { getRecordingPermissionsAsync, requestRecordingPermissionsAsync } from 'expo-audio';
 import { AppState, type NativeEventSubscription } from 'react-native';
 
-import { splitThinking } from '@/src/chat/thinking';
-import { engineFor, type ChatMessage } from '@/src/engines';
+import * as Engine from '@/src/engine/runtime';
 import * as ModelManager from '@/src/models/ModelManager';
 
 import { createBackgroundGate, type BackgroundGate } from './backgroundGate';
@@ -32,6 +31,7 @@ import { durationMs, frameLevel, levelToUnit, SILENCE_DB } from './pcm';
 import * as SpeechService from './SpeechService';
 import * as Tts from './tts/TtsService';
 import * as TtsSettings from './tts/TtsStore';
+import { askAloud, isYes } from './yes';
 
 export type LivePhase =
   | 'preparing'
@@ -77,18 +77,6 @@ export type LiveState = {
   diag: LiveDiag;
 };
 
-const SYSTEM: ChatMessage = {
-  role: 'system',
-  content:
-    'You are Whisper in a spoken voice conversation. Reply in one or two short, ' +
-    'natural sentences — conversational, not a list. No markdown, no emoji.',
-};
-
-/** Messages kept in the prompt (6 user/assistant turns): bounded so a long
- *  session cannot outgrow the context window. */
-export const MAX_HISTORY = 12;
-/** Spoken replies are a sentence or two; cap a runaway generation. */
-const MAX_REPLY_TOKENS = 200;
 /** Ignore the mic this long after playback ends (speaker tail / room echo). */
 const ECHO_TAIL_MS = 350;
 /** Mic health / diagnostics cadence. */
@@ -168,10 +156,11 @@ export class LiveSession {
   private bgGate: BackgroundGate | null = null;
   private paused = false;
 
-  private history: ChatMessage[] = [];
+  /** The assistant is in this conversation, not in the chat on the other screen. */
+  private joined = false;
+  /** Waiting for a yes or no: what is heard next answers that. */
+  private answer: ((pcm: Int16Array | null) => void) | null = null;
   private voiceSid = 0;
-  private stopEngine: (() => void) | null = null;
-  private partialReply = '';
 
   constructor(private readonly onLevel: (unit: number) => void) {}
 
@@ -215,6 +204,11 @@ export class LiveSession {
     const active = ModelManager.getActive();
     if (!active) {
       return this.fail({ kind: 'no-model', message: 'Download a model first, then come back.' });
+    }
+
+    if (!this.joined) {
+      this.joined = true;
+      void Engine.assistant.openChat([], { voice: true }).catch(() => {});
     }
 
     // Check first and only ask when needed: on Android, asking — even for a
@@ -316,6 +310,10 @@ export class LiveSession {
   /** Stop everything for good (End button / screen unmount). */
   dispose(): void {
     this.cancelTurn();
+    if (this.joined) {
+      this.joined = false;
+      Engine.openStoredChat(); // back to the chat on screen
+    }
     this.alive = false;
     this.gen++;
     this.mode = 'off';
@@ -514,14 +512,16 @@ export class LiveSession {
     } else {
       this.mode = 'busy';
       this.onLevel(0);
-      void this.runTurn(ev.pcm);
+      const answer = this.answer;
+      this.answer = null;
+      if (answer) answer(ev.pcm);
+      else void this.runTurn(ev.pcm);
     }
   }
 
   private async runTurn(pcm: Int16Array): Promise<void> {
     const my = ++this.turn;
     const live = () => this.alive && my === this.turn;
-    this.partialReply = '';
     this.set({ phase: 'transcribing', hint: null });
 
     let text: string;
@@ -541,119 +541,99 @@ export class LiveSession {
     }
 
     this.set({ heard: text, reply: '', phase: 'thinking' });
-    this.history.push({ role: 'user', content: text });
-
-    const active = ModelManager.getActive();
-    if (!active) {
-      this.fail({ kind: 'no-model', message: 'The model was removed. Pick one in Models.' });
-      return;
-    }
-    const engine = engineFor(active);
-    this.stopEngine = () => void engine.stop();
 
     let voiceFailed = false;
-    const speech = this.state.voice
-      ? Tts.speakStream(this.voiceSid, () => {
+    let speech: Tts.SpeechStream | null = null;
+    const say = (words: string) => {
+      if (!this.state.voice || voiceFailed) return;
+      if (!speech) {
+        // Release the mic before any audio player exists and reopen it after
+        // playback (listen()). Earlier device testing found a live AudioPlayer
+        // crashing AudioRecord on Android 14+ (see useVoiceInput), so no player
+        // ever coexists with the recorder; the frames would be ignored while
+        // speaking anyway, since VOICE_RECOGNITION has no echo cancellation.
+        this.closeMic();
+        this.set({ phase: 'speaking' });
+        speech = Tts.speakStream(this.voiceSid, () => {
           voiceFailed = true;
-        })
-      : null;
+        });
+      }
+      speech.push(words);
+    };
+    /** Let everything said so far be heard. False when the turn was cancelled meanwhile. */
+    const finishSpeaking = async (): Promise<boolean> => {
+      const s = speech;
+      speech = null;
+      if (s) {
+        await s.end();
+        // Let the speaker's tail die out before listening again.
+        if (live()) await new Promise((r) => setTimeout(r, ECHO_TAIL_MS));
+      }
+      return live();
+    };
 
     let reply = '';
     let captionTimer: ReturnType<typeof setTimeout> | null = null;
     const flush = () => {
+      if (captionTimer) clearTimeout(captionTimer);
       captionTimer = null;
-      if (live()) this.set({ reply: splitThinking(reply).answer });
+      if (live()) this.set({ reply: reply.trim() });
     };
 
     try {
-      const res = await engine.generate(
-        [SYSTEM, ...this.history],
-        (tok) => {
+      await Engine.ask(text, {
+        onText: (words) => {
           if (!live()) return;
-          reply += tok;
-          this.partialReply = reply;
-          if (speech && this.state.phase !== 'speaking') {
-            // Release the mic before any audio player exists and reopen it
-            // after playback (listen()). Earlier device testing found a live
-            // AudioPlayer crashing AudioRecord on Android 14+ (see
-            // useVoiceInput), so no player ever coexists with the recorder;
-            // the frames would be ignored while speaking anyway, since
-            // VOICE_RECOGNITION has no echo cancellation.
-            this.closeMic();
-            this.set({ phase: 'speaking' });
-          }
-          speech?.push(tok); // audio is never delayed; only the caption is batched
+          reply += words;
+          say(words); // audio is never delayed; only the caption is batched
           if (!captionTimer) captionTimer = setTimeout(flush, CAPTION_MS);
         },
-        { disableThinking: true, maxTokens: MAX_REPLY_TOKENS },
-      );
-      if (captionTimer) clearTimeout(captionTimer);
-      if (!live()) {
-        speech?.cancel();
-        return;
-      }
-      if (!reply.trim() && res.text) {
-        reply = res.text;
-        speech?.push(res.text);
-      }
+        confirm: async (label) => {
+          const question = askAloud(label);
+          this.set({ reply: question });
+          say(question);
+          if (!(await finishSpeaking())) return false;
+          const pcm = await new Promise<Int16Array | null>((resolve) => {
+            this.answer = resolve;
+            this.listen();
+            this.set({ hint: `${question} Say yes or no.` });
+          });
+          if (!pcm || !live()) return false;
+          this.set({ phase: 'transcribing', hint: null });
+          const heard = await SpeechService.transcribe(pcm).catch(() => '');
+          if (!live()) return false;
+          this.set({ heard: heard || text, reply: '', phase: 'thinking' });
+          return isYes(heard);
+        },
+      });
     } catch (e) {
-      if (captionTimer) clearTimeout(captionTimer);
-      speech?.cancel();
       if (!live()) return;
-      this.history.pop(); // the user turn got no answer; don't leave it dangling
+      Tts.stop();
+      if (captionTimer) clearTimeout(captionTimer);
       this.set({ hint: `Couldn't answer that (${errorText(e)}).` });
       this.listen();
       return;
-    } finally {
-      this.stopEngine = null;
     }
-
-    const answer = splitThinking(reply).answer.trim();
-    this.set({ reply: answer, phase: speech && answer ? 'speaking' : this.state.phase });
-    this.pushAssistant(answer);
-    this.partialReply = '';
-
-    if (speech) {
-      await speech.end();
-      if (!live()) return;
-      if (voiceFailed) {
-        this.set({ voice: false, hint: "Voice playback failed — I'll show my replies as text." });
-      }
-      // Let the speaker's tail die out before listening again.
-      await new Promise((r) => setTimeout(r, ECHO_TAIL_MS));
-      if (!live()) return;
+    if (!live()) return;
+    flush();
+    if (!(await finishSpeaking())) return;
+    if (voiceFailed) {
+      this.set({ voice: false, hint: "Voice playback failed — I'll show my replies as text." });
     }
     this.listen();
-  }
-
-  private pushAssistant(text: string): void {
-    if (text) this.history.push({ role: 'assistant', content: text });
-    if (this.history.length > MAX_HISTORY) {
-      this.history.splice(0, this.history.length - MAX_HISTORY);
-    }
-    // A prompt must not start with an assistant turn.
-    while (this.history[0]?.role === 'assistant') this.history.shift();
   }
 
   /** Cancel the in-flight turn: stop speech and generation. */
   private cancelTurn(): void {
     this.turn++;
     Tts.stop();
-    this.stopEngine?.();
-    this.stopEngine = null;
+    Engine.assistant.stop();
+    this.answer?.(null);
+    this.answer = null;
   }
 
   private interrupt(): void {
-    const partial = splitThinking(this.partialReply).answer.trim();
-    const last = this.history[this.history.length - 1];
     this.cancelTurn();
-    // Keep what was said so far, so the next turn has the context the user
-    // actually heard; or drop the unanswered user turn.
-    if (last?.role === 'user') {
-      if (partial) this.pushAssistant(partial);
-      else this.history.pop();
-    }
-    this.partialReply = '';
     this.listen();
   }
 

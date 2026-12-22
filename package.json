@@ -11,12 +11,11 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:live": "vitest run --config vitest.live.config.ts",
-    "eval:real": "vitest run --config vitest.real.config.ts --reporter=verbose",
-    "bench:prefill": "vitest run --config vitest.bench.config.ts && node scripts/prefill-bench.mjs",
+    "test:model": "vitest run --config vitest.real.config.ts --reporter=verbose",
+    "engine:host": "cd modules/whisper-engine/host && gradle installDist",
     "check": "npm run typecheck && npm run lint && npm run test",
     "build:apk": "npm run check && expo prebuild --platform android --clean --no-install && cd android && ./gradlew assembleRelease --console=plain -q",
-    "postinstall": "patch-package",
-    "bench:turn": "vitest run --config vitest.latency.config.ts --reporter=verbose"
+    "postinstall": "patch-package"
   },
   "dependencies": {
     "@dr.pogodin/react-native-fs": "^2.39.2",
@@ -49,7 +48,6 @@
     "expo-splash-screen": "~31.0.13",
     "expo-status-bar": "~3.0.9",
     "expo-thinking-orbs": "^0.2.1",
-    "llama.rn": "0.13.0-rc.11",
     "react": "19.1.0",
     "react-native": "0.81.5",
     "react-native-keyboard-controller": "^1.21.13",

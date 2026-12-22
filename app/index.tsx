@@ -12,7 +12,6 @@ import {
 } from 'react';
 import * as Clipboard from 'expo-clipboard';
 import {
-  ActivityIndicator,
   Alert,
   FlatList,
   Linking,
@@ -26,10 +25,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Ionicons } from '@expo/vector-icons';
 
-import { runAgent, type AgentEvent } from '@/src/agent/loop';
-import { agentPrefix, localDate, toolPromptReserve } from '@/src/agent/prompt';
-import { TOOLS } from '@/src/agent/tools';
-import * as Trace from '@/src/agent/trace';
 import Composer from '@/src/chat/Composer';
 import DrawerMenu from '@/src/chat/DrawerMenu';
 import { LiveElapsed, ThinkingBubble } from '@/src/chat/ChatOrb';
@@ -37,21 +32,19 @@ import {
   AssistantMessage,
   ConfirmCard,
   ErrorBubble,
-  PlanRow,
   ToolChip,
   UserBubble,
 } from '@/src/chat/MessageRows';
 import type { ThinkingPhase } from '@/src/chat/orbPhase';
-import { ensureVerified } from '@/src/models/verifyModel';
+import { atEnd, endKeeper, follows, scrollToEnd, type Scroll } from '@/src/chat/follow';
+import type { Hooks } from '@/src/engine/assistant';
+import * as Engine from '@/src/engine/runtime';
 import { Touchable, useTheme, useThemedStyles, type Colors } from '@/src/theme';
 import * as Tts from '@/src/voice/tts/TtsService';
 import * as TtsStore from '@/src/voice/tts/TtsStore';
 import { useVoiceInput } from '@/src/voice/useVoiceInput';
 import { splitThinking } from '@/src/chat/thinking';
-import { estimateTokens, trimStart, type CountedMessage } from '@/src/chat/historyBudget';
 import * as ChatStore from '@/src/chat/store';
-import { usePerfHarness } from '@/src/dev/perfHarness';
-import { engineFor, unloadAll, type ChatMessage, type Engine } from '@/src/engines';
 import { humanizeLoadError } from '@/src/models/loadErrors';
 import * as ModelManager from '@/src/models/ModelManager';
 import * as Settings from '@/src/settings/store';
@@ -68,6 +61,7 @@ import {
   resolveConfirm,
   stampTiming,
   toStored,
+  toTurns,
   type UiMessage,
 } from '@/src/chat/rows';
 
@@ -81,50 +75,13 @@ const uid = () => `m${launchTag}-${++msgSeq}`;
 // apart from render code inside the component, so the read lives out here.
 const wallClock = () => Date.now();
 
-// Stable system prompt for the plain-chat path (agent turns build their own).
-// Date only, no time-of-day: llama.cpp reuses the KV cache for the longest
-// byte-stable prompt prefix, so a changing prefix would force a full re-prefill
-// every single turn. User instructions are equally stable between edits.
-//
-// The date comes from `localDate`, NOT `toISOString()`. This line used to read
-// `now.toISOString().slice(0, 10)`, which is UTC: in IST (+05:30) that tells
-// the model it is still yesterday for the first five and a half hours of every
-// day, so a chat at 01:00 on the 5th was told the date was the 4th. prompt.ts
-// had already hit this and written `localDate` for it; the plain-chat path
-// simply never used it. Sharing the helper is what stops the two paths
-// disagreeing about what day it is.
-const chatSystemPrompt = (now: Date, personaExtra: string) =>
-  `You are Whisper, a helpful, private assistant running fully on the user's phone. ` +
-  `Today's date is ${localDate(now)}. Be concise and natural.` +
-  (personaExtra.trim() ? `\nUser instructions: ${personaExtra.trim()}` : '');
-
-// Context budget: leave room for the reply and the system/tool scaffolding.
-// An agent turn's scaffolding is much larger than a chat turn's — the tool
-// catalog, the worked examples, and the decisions and results the loop appends
-// as it goes — so its reserve is owned by the prompt module that produces it.
-const historyBudget = (nCtx: number, tools: boolean, maxTokens: number) =>
-  // The agent reserve is MEASURED from the prompt that will actually be sent,
-  // not carried as a constant somebody has to remember to update when a tool
-  // or a rule is added — or when a layout change moves the date table into the
-  // system message, as the append-only pass did.
-  Math.max(
-    512,
-    nCtx - (tools ? toolPromptReserve(TOOLS) : Math.max(768, maxTokens + 256)),
-  );
-
 // First-chat suggestions: make capabilities discoverable — nothing else in the
 // UI tells the user the assistant can touch alarms, calendar, or the web.
-const SUGGESTIONS_TOOLS = [
+const SUGGESTIONS = [
   'Set an alarm for 7 tomorrow morning',
   "What's on my calendar this week?",
   'Remind me to stretch in an hour',
-  'Search the web for tonight’s match result',
-];
-const SUGGESTIONS_PLAIN = [
-  'Help me draft a polite email',
-  'Explain something complicated simply',
   'Give me a dinner idea from basic pantry stuff',
-  'Write a short bedtime story',
 ];
 
 export default function Chat() {
@@ -132,21 +89,28 @@ export default function Chat() {
   const styles = useThemedStyles(createStyles);
   const insets = useSafeAreaInsets();
   const listRef = useRef<FlatList<UiMessage>>(null);
+  /** Keep the newest message in view? Not while the user reads further up. */
+  const followRef = useRef(true);
+  const scrollRef = useRef<Scroll | null>(null);
+  const contentHeight = useRef(0);
+  const viewHeight = useRef(0);
+  const keeperRef = useRef<ReturnType<typeof endKeeper> | null>(null);
+  useEffect(() => {
+    const keeper = endKeeper(
+      () => scrollToEnd(listRef.current, false),
+      () => !followRef.current || atEnd(scrollRef.current, contentHeight.current, viewHeight.current),
+    );
+    keeperRef.current = keeper;
+    return keeper.stop;
+  }, []);
   useSyncExternalStore(ModelManager.subscribe, ModelManager.getVersion);
   useSyncExternalStore(TtsStore.subscribe, TtsStore.getVersion);
   useSyncExternalStore(ChatStore.subscribe, ChatStore.getVersion);
   useSyncExternalStore(Settings.subscribe, Settings.getVersion);
   const tts = TtsStore.get();
 
-  // Which model the engine finished (or failed) loading. `ready`/`loadError`
-  // are derived by comparing against the active id, so switching models makes
-  // the UI "loading" again without any synchronous setState in the effect.
-  const [loadState, setLoadState] = useState<{ id: string; error?: string } | null>(null);
-  // Keyed by model id (like loadState) so switching models resets the readout
-  // without a synchronous setState in the load effect.
-  const [loadProgress, setLoadProgress] = useState<{ id: string; p: number } | null>(null);
-  // Set while the one-time prefix prefill runs after a load (see the load effect).
-  const [preparing, setPreparing] = useState<string | null>(null);
+  const engine = useSyncExternalStore(Engine.subscribe, Engine.getStatus);
+
   const [input, setInput] = useState('');
   const [image, setImage] = useState<string | null>(null);
   // Height of the composer surface, so the jump button can clear it.
@@ -155,11 +119,8 @@ export default function Chat() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   // Stable so the drawer's own callbacks don't change identity every render.
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
-  // True from send until the first visible token (or between a tool finishing
-  // and its summary) — drives the typing indicator during CPU prefill.
-  // What the turn is waiting on, or null when nothing is pending. Was a
-  // boolean; the orb needs to know WHICH wait this is, and one source of
-  // truth beats a boolean plus a parallel phase that can drift out of step.
+  // What the turn is waiting on, or null when nothing is pending: from send
+  // until the first words, and between a tool finishing and what follows.
   const [thinking, setThinking] = useState<ThinkingPhase | null>(null);
   const [messages, setMessages] = useState<UiMessage[]>([]);
   // When the in-flight turn started, for the live elapsed counter. State, not
@@ -179,19 +140,14 @@ export default function Chat() {
   // new turn starts a fresh bubble) — used for auto-speak without reading
   // React state from inside an updater.
   const lastBubbleTextRef = useRef('');
-  // Cooperative cancellation for the agent loop (engine.stop only interrupts
-  // the CURRENT completion; this flag stops the loop from continuing after it).
-  const abortRef = useRef({ aborted: false });
+  // The user pressed stop on this turn.
+  const stoppedRef = useRef(false);
+  // The conversation this screen just created by saving its first message.
+  const savedHere = useRef<string | null>(null);
   // Generation counter. Every callback of turn N (tokens, tool events,
   // confirmations, the completion path) is dropped once N is no longer current,
   // which is what makes switching conversations mid-turn safe — see abortTurn.
   const turnRef = useRef(0);
-  // Tokenizer counts per settled message, so history budgeting doesn't re-count
-  // the whole conversation every send.
-  const tokenCounts = useRef(new Map<string, number>());
-  // Id of the first message the last turn actually sent (see trimStart).
-  const trimStartId = useRef<string | null>(null);
-
   // Voice input: transcribed text is appended to whatever's already typed.
   const voice = useVoiceInput((text) =>
     setInput((prev) => (prev ? `${prev} ${text}` : text)),
@@ -199,11 +155,31 @@ export default function Chat() {
 
   const active = ModelManager.getActive();
   const activeId = active?.id ?? null;
-  const ready = loadState?.id === activeId && !loadState?.error;
-  const loadError = loadState?.id === activeId ? (loadState?.error ?? null) : null;
+  const mine = engine?.id === activeId ? engine : null;
+  const ready = mine?.phase === 'ready';
+  const loadError = mine?.phase === 'failed' ? mine.error : null;
 
+  // Sending need not wait for the model: a message sent early is next in line.
+  const canSend = !!active && !loadError;
+
+  // The first load prepares the model for this phone's GPU and can take a while.
+  const [slowLoad, setSlowLoad] = useState(false);
+  const loading = !!active && !ready && !loadError;
   useEffect(() => {
-    void ModelManager.init();
+    if (!loading) return;
+    const timer = setTimeout(() => setSlowLoad(true), 6000);
+    return () => {
+      clearTimeout(timer);
+      setSlowLoad(false);
+    };
+  }, [loading]);
+
+  const [hadOldModels, setHadOldModels] = useState(false);
+  useEffect(() => {
+    void ModelManager.init()
+      .then(ModelManager.oldFiles)
+      .then((f) => setHadOldModels(f.models > 0))
+      .catch(() => {});
     void TtsStore.init();
     void ChatStore.init();
     void Settings.init();
@@ -224,8 +200,19 @@ export default function Chat() {
     setMessages(restored.map((m) => ({ ...m })));
   }
 
-  // A CPU generation can run for minutes; if the screen sleeps, Android
-  // suspends the JS thread and the turn stalls. Hold a wake lock while busy.
+  // The assistant follows. A new chat gets its id when its first message is
+  // saved; that is the same conversation, not another one.
+  useEffect(() => {
+    const justSaved = convId !== null && convId === savedHere.current;
+    savedHere.current = null; // coming back to it later is a switch like any other
+    if (justSaved) return;
+    Engine.openStoredChat();
+    followRef.current = true; // a chat opens at its end
+    scrollRef.current = null;
+    scrollToEnd(listRef.current, false);
+  }, [convId]);
+
+  // Keep the screen on while a reply is being written.
   useEffect(() => {
     if (!busy) return;
     void activateKeepAwakeAsync('generation');
@@ -240,55 +227,17 @@ export default function Chat() {
   useEffect(() => {
     const last = messages[messages.length - 1];
     if (!busy || last?.role === 'user') {
+      const isNew = ChatStore.getCurrentId() === null;
       ChatStore.saveCurrent(messages.flatMap(toStored));
+      if (isNew) savedHere.current = ChatStore.getCurrentId();
     }
   }, [messages, busy]);
 
-  // (Re)load the engine whenever the active model changes; free native memory
-  // when the model is deleted out from under us.
+  // Load the active model; free its memory when it is deleted.
   useEffect(() => {
-    let cancelled = false;
     const spec = activeId ? ModelManager.getModel(activeId) : null;
-    if (!spec) {
-      void unloadAll();
-      return;
-    }
-    engineFor(spec)
-      .load(spec, ModelManager.filePaths(spec), (p) => {
-        if (!cancelled) setLoadProgress({ id: spec.id, p });
-      })
-      .then(async () => {
-        if (cancelled) return;
-        // The agent's system prefix (~1920 tokens, ~30 s on a phone) is
-        // evaluated HERE, once, while the screen says so — never behind a
-        // message. It is checkpointed right after and restored from disk on
-        // every later load (LlamaEngine doRestore), so this runs once per
-        // install/model, or again if the OS reclaims the cache dir. Every turn
-        // then starts on a cached prefix: chat pays only its own ~90 tokens.
-        // (Doing it in the background instead made sent messages wait for the
-        // prefill to reach a batch boundary: minutes on the test AVD.)
-        const engine = engineFor(spec);
-        const prefix = agentPrefix(TOOLS);
-        if (spec.tools && engine.prefixCached?.(prefix[0]!.content) === false) {
-          // load() resolves before the checkpoint restore (its own queue entry),
-          // so "not cached" here usually means "not restored YET": the prewarm
-          // queues behind the restore and finds the prefix already there,
-          // costing a few tokens. Only say "preparing" if it is really slow.
-          const slow = setTimeout(() => !cancelled && setPreparing(spec.id), 1500);
-          await engine.prewarm?.(prefix);
-          clearTimeout(slow);
-          if (cancelled) return;
-        }
-        setLoadState({ id: spec.id });
-      })
-      .catch((e: unknown) => {
-        if (!cancelled) {
-          setLoadState({ id: spec.id, error: e instanceof Error ? e.message : String(e) });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
+    if (spec) void Engine.ensureLoaded(spec);
+    else if (Engine.getStatus()) void Engine.release().catch(() => {});
   }, [activeId]);
 
   const pickImage = async () => {
@@ -330,41 +279,18 @@ export default function Chat() {
     flushTokens();
   };
 
-  // Close out the current assistant bubble so a non-prose row (chip, plan step,
-  // confirmation) lands after it in the right order. Deliberately does NOT set
-  // producedRef — a turn that emitted only planning rows and then died still
-  // owes the user the "I didn't manage to reply" notice.
+  // Close out the current assistant bubble so a non-prose row (chip,
+  // confirmation) lands after it in the right order.
   const breakBubble = () => {
     finishStreaming(); // land any buffered tokens first
     lastBubbleTextRef.current = '';
   };
 
-  const handleAgentEvent = (e: AgentEvent) => {
-    if (e.type === 'token') return appendToken(e.token);
-
-    if (e.type === 'plan') {
-      // Planning happens during prefill, before anything visible — keep the
-      // typing indicator up, the decision row is not an answer. Read straight
-      // from the store, not the render scope: this runs inside a closure the
-      // agent loop captured at send time, so a render-scope read would be
-      // stale for the rest of the turn.
-      if (!Settings.get().showPlanSteps) return;
-      breakBubble();
-      const id = uid();
-      setMessages((prev) => [
-        ...prev,
-        { id, role: 'assistant', content: '', plan: { step: e.step, text: e.text, forced: e.forced } },
-      ]);
-      return;
-    }
-
+  const onTool: NonNullable<Hooks['onTool']> = (e) => {
     breakBubble();
     producedRef.current = true; // a tool chip is real output for this turn
-    // A tool is running (visible chip) → hide typing; once it finishes, the
-    // model prefills again for its summary, so show the indicator once more.
     // While a tool runs its chip carries the inline orb, so the footer row
-    // stands down; once it returns, the model prefills its summary of the
-    // result — which is writing, not thinking.
+    // stands down; once it returns, what follows is writing, not thinking.
     setThinking(e.status !== 'running' ? { kind: 'composing' } : null);
     const newId = uid(); // minted outside the updater — updaters must be pure
     setMessages((prev) => applyToolEvent(prev, e, newId));
@@ -372,7 +298,7 @@ export default function Chat() {
 
   // Inline confirmation: an Allow/Deny card in the transcript rather than a
   // native modal. The promise resolvers live in a ref keyed by row id — an
-  // unresolved one would leave the agent loop, and therefore the whole chat,
+  // unresolved one would leave the turn, and therefore the whole chat,
   // stuck busy forever, so stop() drains them and every path resolves exactly
   // once.
   const confirmResolvers = useRef(new Map<string, (allow: boolean) => void>());
@@ -401,76 +327,11 @@ export default function Chat() {
     resolve(allow);
   }, []);
 
-  // Tokenizer count for a settled message, cached by message id. Falls back to
-  // a length estimate if the engine can't count (or errors).
-  const countTokens = async (engine: Engine, id: string, content: string): Promise<number> => {
-    const hit = tokenCounts.current.get(id);
-    if (hit !== undefined) return hit;
-    const n = engine.countTokens
-      ? await engine.countTokens(content).catch(() => estimateTokens(content))
-      : estimateTokens(content);
-    tokenCounts.current.set(id, n);
-    return n;
-  };
-
-  // The history a turn will send: machinery rows dropped, images stripped,
-  // trimmed to the model's context window (see historyBudget.ts for why trims
-  // are rare-but-large: KV-cache prefix reuse). Shared by the turn itself and
-  // by the conversation prewarm, which must render the SAME messages or it
-  // warms a prefix the turn then misses.
-  const budgetedHistory = async (
-    engine: Engine,
-    nCtx: number,
-    turnMessages: UiMessage[],
-    useTools: boolean,
-  ): Promise<ChatMessage[]> => {
-    const source = turnMessages.filter((m) => !isMachinery(m));
-    const counted: CountedMessage<ChatMessage>[] = [];
-    for (const m of source) {
-      const stripped = stripImage(m);
-      counted.push({ message: stripped, tokens: await countTokens(engine, m.id, stripped.content) });
-    }
-    // Sticky: resume from where the previous turn's window started, so a
-    // conversation that was trimmed once is not re-trimmed (and its whole KV
-    // prefix thrown away) on every turn after. An id that is no longer in the
-    // list — another conversation, or a cleared one — restarts from the top.
-    const prevStart = Math.max(
-      0,
-      source.findIndex((m) => m.id === trimStartId.current),
-    );
-    const start = trimStart(
-      counted,
-      historyBudget(nCtx, useTools, Settings.get().maxTokens),
-      prevStart,
-    );
-    trimStartId.current = source[start]?.id ?? null;
-    return counted.slice(start).map((c) => c.message);
-  };
-
-  // No background warm-up of the KV cache. It used to evaluate the agent's
-  // ~2000-token system prefix when the model loaded and after every reply, so
-  // a tool request would find it cached. But a running prefill can only stop
-  // at an n_batch boundary (512 tokens: ~8 s on a phone, minutes on the test
-  // AVD), so a message sent during a warm-up waited for it. Measured on the
-  // AVD (2026-12-04): "Hi" waited 2.5 min behind it, "What up" 3 min, for
-  // ~90 s replies. A message now always starts on an idle model; the price is
-  // that the first tool request of a session evaluates the prefix itself.
-  //
-  // What remains: first load of an uncensored model runs the canary
-  // self-test (its result drives the header badge).
-  const verifyFor = ready && activeId ? activeId : null;
-  useEffect(() => {
-    if (!verifyFor) return;
-    const spec = ModelManager.getModel(verifyFor);
-    if (spec) void ensureVerified(spec).catch(() => {});
-  }, [verifyFor]);
-
-
   // Takes the text explicitly rather than reading `input`, so a suggestion chip
   // can send its own text in one tap — routing it through setInput would only
   // be readable on the next render.
   const sendText = async (text: string, attachedImage?: string) => {
-    if ((!text && !attachedImage) || busy || !ready || !active) return;
+    if ((!text && !attachedImage) || busy || !canSend) return;
     const sentAt = wallClock();
     const userMsg: UiMessage = {
       id: uid(),
@@ -482,95 +343,67 @@ export default function Chat() {
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
     setImage(null);
-    await runModel([...messages, userMsg], attachedImage, sentAt);
+    await runModel(text, attachedImage, sentAt);
   };
 
   const send = () => void sendText(input.trim(), image ?? undefined);
 
-  // Dev-only: lets a shell script drive one real turn over a deep link and read
-  // structured timings back, instead of a human tapping the composer. The hook
-  // only observes — see src/dev/perfHarness.ts. `__DEV__` is a compile-time
-  // constant, so a release build drops this entirely.
-  if (__DEV__) {
-    // eslint-disable-next-line react-hooks/rules-of-hooks -- __DEV__ is constant
-    usePerfHarness({ sendText: (t: string) => sendText(t), ready, busy });
-  }
-
   // Drop the trailing assistant turn(s) and answer the last user message again.
   const regenerate = () => {
-    if (busy || !ready || !active) return;
+    if (busy || !canSend) return;
     let idx = messages.length - 1;
     while (idx >= 0 && !(messages[idx]!.role === 'user' && !isMachinery(messages[idx]!))) idx--;
     if (idx < 0) return;
-    const kept = messages.slice(0, idx + 1);
-    setMessages(kept);
-    void runModel(kept, messages[idx]!.image);
+    const question = messages[idx]!;
+    setMessages(messages.slice(0, idx + 1));
+    // The model has to forget its last answer before it can give another.
+    void Engine.assistant.openChat(toTurns(messages.slice(0, idx))).catch(() => {});
+    void runModel(question.content, question.image);
   };
 
-  // One model turn: `turnMessages` ends with the user message to answer.
-  // `startedAt` is when the user sent it (a retry starts its own clock).
-  const runModel = async (
-    turnMessages: UiMessage[],
-    attachedImage?: string,
-    startedAt: number = wallClock(),
-  ) => {
-    if (!active) return;
+  // One turn. `startedAt` is when the user sent it (a retry starts its own clock).
+  const runModel = async (text: string, attachedImage?: string, startedAt: number = wallClock()) => {
     const turn = ++turnRef.current;
     // True once this turn has been abandoned (abortTurn: new chat, chat
     // switch, or model change raced a generation). Its callbacks must not
     // write into the transcript that replaced it, and its completion must not
     // clear `busy` out from under the turn that replaced it.
     const stale = () => turn !== turnRef.current;
-    const engine = engineFor(active);
-    // A real turn outranks speculative work. Said here, before the history is
-    // even counted: countTokens() queues behind a running prewarm, so without
-    // this the turn would wait out the whole warm-up before generate() got the
-    // chance to cut it short.
-    engine.cancelPrewarm?.();
     setBusy(true);
-    setThinking({ kind: 'thinking' }); // orb up immediately, during prefill
+    followAgain();
+    setThinking({ kind: ready ? 'thinking' : 'loading' });
     setTurnStartedAt(startedAt);
     firstTokenAtRef.current = null;
     producedRef.current = false;
     lastBubbleTextRef.current = '';
-    abortRef.current = { aborted: false };
-    Trace.startTurn(); // group this turn's steps in the trace viewer
+    stoppedRef.current = false;
 
     try {
-      const useTools = !!active.tools && !attachedImage;
-      const prefs = Settings.get();
-      const history = await budgetedHistory(engine, active.nCtx, turnMessages, useTools);
-
-      if (useTools) {
-        // Agent path: the model can call phone tools in a loop.
-        await runAgent(engine, TOOLS, history, {
-          onEvent: (e) => {
-            if (!stale()) handleAgentEvent(e);
-          },
-          confirm: async (summary, name) => {
-            if (stale()) return false; // abandoned mid-ask counts as a denial
-            return confirmAction(summary, name);
-          },
-          signal: abortRef.current,
-        });
+      const onText = (t: string) => {
+        if (!stale()) appendToken(t);
+      };
+      if (attachedImage) {
+        await Engine.look(text, attachedImage, { onText });
       } else {
-        await engine.generate(
-          [{ role: 'system', content: chatSystemPrompt(new Date(), prefs.personaExtra) }, ...history],
-          (token) => {
-            if (!stale()) appendToken(token);
+        await Engine.ask(text, {
+          onText,
+          onIntent: (name) => {
+            if (!stale()) setThinking({ kind: 'tool', name });
           },
-          {
-            imageUri: attachedImage,
-            temperature: prefs.temperature,
-            maxTokens: prefs.maxTokens,
+          onTool: (e) => {
+            if (!stale()) onTool(e);
           },
-        );
+          confirm: async (label, name) => {
+            if (stale()) return false; // abandoned mid-ask counts as a denial
+            return confirmAction(label, name);
+          },
+        });
       }
       if (stale()) return;
       finishStreaming(); // land the last buffered tokens and parse markdown
       // If the model produced nothing visible (e.g. stopped early), say so —
       // unless the user stopped it themselves.
-      if (!producedRef.current && !abortRef.current.aborted) {
+      if (!producedRef.current && !stoppedRef.current) {
         setMessages((prev) => [
           ...prev,
           { id: uid(), role: 'assistant', content: 'I didn’t manage to produce a reply — please try again.', error: true },
@@ -580,7 +413,6 @@ export default function Chat() {
         const answer = splitThinking(lastBubbleTextRef.current).answer;
         if (answer) void Tts.speak(answer, tts.voiceSid);
       }
-
     } catch (e) {
       if (stale()) return;
       const msg = e instanceof Error ? e.message : String(e);
@@ -601,7 +433,7 @@ export default function Chat() {
           start: startedAt,
           end: wallClock(),
           ...(firstToken !== null ? { firstToken } : {}),
-          ...(abortRef.current.aborted ? { stopped: true } : {}),
+          ...(stoppedRef.current ? { stopped: true } : {}),
         };
         setMessages((prev) => stampTiming(prev, timing));
         setBusy(false);
@@ -612,15 +444,16 @@ export default function Chat() {
   };
 
   const stop = () => {
-    abortRef.current.aborted = true; // agent loop exits between steps
-    // A card still waiting on the user would hold the loop open forever —
+    stoppedRef.current = true;
+    // First, so that a declined card has nothing left to say.
+    Engine.assistant.stop();
+    // A card still waiting on the user would hold the turn open forever —
     // stopping counts as declining.
     for (const [id, resolve] of confirmResolvers.current) {
       confirmResolvers.current.delete(id);
       resolve(false);
     }
     setMessages(cancelConfirms);
-    if (active) void engineFor(active).stop(); // interrupt the current completion
   };
 
   // Abandon the in-flight turn, if any, WITHOUT touching the transcript state
@@ -648,9 +481,6 @@ export default function Chat() {
     setTurnStartedAt(null);
   };
 
-  // Only follow the stream when the user is already at the bottom — otherwise
-  // they're reading history and auto-scroll would rip the view away from them.
-  const atBottomRef = useRef(true);
   const [showJump, setShowJump] = useState(false);
   const onListScroll = (e: {
     nativeEvent: {
@@ -660,15 +490,21 @@ export default function Chat() {
     };
   }) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-    const distance = contentSize.height - contentOffset.y - layoutMeasurement.height;
-    const atBottom = distance < 80;
-    atBottomRef.current = atBottom;
-    setShowJump((prev) => (prev === !atBottom ? prev : !atBottom));
+    const now = { y: contentOffset.y, content: contentSize.height, view: layoutMeasurement.height };
+    followRef.current = follows(followRef.current, scrollRef.current, now);
+    scrollRef.current = now;
+    setShowJump(!followRef.current);
+  };
+  const toEnd = () => {
+    if (followRef.current) keeperRef.current?.toEnd();
+  };
+  const followAgain = () => {
+    followRef.current = true;
+    setShowJump(false);
   };
   const jumpToEnd = () => {
-    atBottomRef.current = true;
-    setShowJump(false);
-    listRef.current?.scrollToEnd({ animated: true });
+    followAgain();
+    scrollToEnd(listRef.current, true);
   };
 
   // Read a reply aloud. Stable, and reads the voice from the store at call
@@ -728,19 +564,18 @@ export default function Chat() {
           <View style={styles.statusRow}>
             <Text style={styles.subtitle} numberOfLines={1}>
               {!active
-                ? ModelManager.isBundling()
-                  ? 'setting up…'
-                  : 'no model installed'
+                ? 'no model installed'
                 : loadError
                   ? 'load failed'
                   : ready
-                    ? `${modelLabel(active)}${active.vision ? ' · vision' : ''}${active.tools ? ' · tools' : ''} · offline`
-                    : 'loading model…'}
+                    ? `${active.name} · on this phone`
+                    : slowLoad
+                      ? 'getting the model ready — slower the first time'
+                      : 'getting the model ready…'}
             </Text>
-            {active && ready && active.uncensored ? <UncensoredBadge id={active.id} /> : null}
           </View>
         </View>
-        {active && ready ? (
+        {canSend ? (
           <Touchable
             style={styles.headerIcon}
             onPress={() => router.push('/live')}
@@ -757,12 +592,7 @@ export default function Chat() {
 
       <DrawerMenu open={drawerOpen} onClose={closeDrawer} onBeforeSwitch={abortTurn} />
 
-      {!active && ModelManager.isBundling() ? (
-        <View style={styles.center}>
-          <ActivityIndicator />
-          <Text style={styles.hint}>Setting up the built-in model (first launch only)…</Text>
-        </View>
-      ) : !active ? (
+      {!active ? (
         <View style={styles.center}>
           <Text style={styles.emptyTitle}>Your private AI assistant</Text>
           <View style={styles.onboardRows}>
@@ -783,8 +613,9 @@ export default function Chat() {
             <View style={styles.onboardRow}>
               <Ionicons name="download-outline" size={20} color={colors.primary} />
               <Text style={styles.onboardText}>
-                First, download its brain — an AI model (a one-time few-GB download; Wi-Fi
-                recommended).
+                {hadOldModels
+                  ? 'This version has a new, much faster engine, and it needs a new model: one 2.3 GB download, best over Wi-Fi.'
+                  : 'First it needs a model: one 2.3 GB download, best over Wi-Fi.'}
               </Text>
             </View>
           </View>
@@ -801,17 +632,6 @@ export default function Chat() {
             <Text style={styles.ctaText}>Choose another model</Text>
           </Touchable>
         </View>
-      ) : !ready ? (
-        <View style={styles.center}>
-          <ActivityIndicator />
-          <Text style={styles.hint}>
-            {preparing === activeId
-              ? 'Preparing the model (first time only)…'
-              : loadProgress?.id === activeId
-                ? `loading model… ${Math.round(loadProgress.p * 100)}%`
-                : 'loading model…'}
-          </Text>
-        </View>
       ) : (
         <FlatList
           ref={listRef}
@@ -826,8 +646,14 @@ export default function Chat() {
           windowSize={11}
           // Non-animated: streaming appends land many times a second, and
           // animated scrolls stack up and fight each other into visible jank.
-          onContentSizeChange={() => {
-            if (atBottomRef.current) listRef.current?.scrollToEnd({ animated: false });
+          onContentSizeChange={(_, height) => {
+            contentHeight.current = height;
+            toEnd();
+          }}
+          // The keyboard makes the list smaller: keep its end in view.
+          onLayout={(e) => {
+            viewHeight.current = e.nativeEvent.layout.height;
+            toEnd();
           }}
           onScroll={onListScroll}
           scrollEventThrottle={100}
@@ -839,8 +665,6 @@ export default function Chat() {
                 label={item.confirm.label}
                 onAnswer={answerConfirm}
               />
-            ) : item.plan ? (
-              <PlanRow step={item.plan.step} text={item.plan.text} forced={item.plan.forced} />
             ) : item.tool ? (
               <ToolChip
                 name={item.tool.name}
@@ -885,11 +709,11 @@ export default function Chat() {
                   Replies are generated on-device — your conversations never leave this phone.
                 </Text>
                 <View style={styles.suggestionWrap}>
-                  {(active?.tools ? SUGGESTIONS_TOOLS : SUGGESTIONS_PLAIN).map((s) => (
+                  {SUGGESTIONS.map((s) => (
                     <Touchable
                       key={s}
-                      style={[styles.suggestion, !ready && styles.suggestionDisabled]}
-                      disabled={!ready || busy}
+                      style={styles.suggestion}
+                      disabled={busy}
                       onPress={() => void sendText(s)}
                       accessibilityRole="button"
                       accessibilityLabel={`Send: ${s}`}>
@@ -957,11 +781,11 @@ export default function Chat() {
           onSend={send}
           onStop={stop}
           busy={busy}
-          ready={ready}
+          ready={canSend}
           modelName={active?.name ?? null}
           onPressModel={() => router.push('/models')}
           image={image}
-          onPickImage={active?.vision ? () => void pickImage() : null}
+          onPickImage={() => void pickImage()}
           onRemoveImage={() => setImage(null)}
           voice={voice}
           bottomInset={insets.bottom}
@@ -970,50 +794,6 @@ export default function Chat() {
     </View>
   );
 }
-
-// The catalog name of an abliterated build already ends in "· Uncensored", and
-// the badge beside it says the same thing while also carrying the canary
-// verification state — so drop the suffix rather than print it twice.
-function modelLabel(model: { name: string; uncensored?: boolean }): string {
-  // No leading `\s*`: it makes the match retry from every space in the name,
-  // which is quadratic. trimEnd() does that job in linear time.
-  return model.uncensored
-    ? model.name.replace(/·\s*Uncensored\s*$/i, '').trimEnd()
-    : model.name;
-}
-
-// Header badge reflecting the uncensored canary self-test for the active model.
-function UncensoredBadge({ id }: { id: string }) {
-  const { colors } = useTheme();
-  const styles = useThemedStyles(createStyles);
-  const state = ModelManager.getVerifyState(id);
-  // A passing canary is the expected case, so it collapses to a shield glyph to
-  // leave the model name room. The states that need explaining keep their words.
-  if (state === 'pass') {
-    return (
-      <View
-        style={[styles.badge, styles.badgePass, styles.badgeIconOnly]}
-        accessibilityRole="image"
-        accessibilityLabel="Uncensored model, canary verified">
-        <Ionicons name="shield-checkmark" size={12} color={colors.success} />
-      </View>
-    );
-  }
-  const label =
-    state === 'fail' ? 'refused canary' : state === 'pending' ? 'verifying…' : 'unverified';
-  return (
-    <View style={[styles.badge, state === 'fail' ? styles.badgeFail : styles.badgeNeutral]}>
-      <Text style={styles.badgeText}>{label}</Text>
-    </View>
-  );
-}
-
-// Drop the UI-only `image` field and any reasoning before handing history back
-// to the model — replaying thoughts wastes context and confuses small models.
-const stripImage = ({ role, content }: UiMessage): ChatMessage => ({
-  role,
-  content: role === 'assistant' ? splitThinking(content).answer : content,
-});
 
 const createStyles = (colors: Colors) =>
   StyleSheet.create({
@@ -1037,19 +817,6 @@ const createStyles = (colors: Colors) =>
     // preserving a comfortable touch target.
     menuBtn: { padding: 6, marginLeft: -6, marginRight: 8 },
     headerIcon: { padding: 6, marginLeft: 4 },
-    badge: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 3,
-      borderRadius: 8,
-      paddingHorizontal: 8,
-      paddingVertical: 4,
-    },
-    badgeIconOnly: { paddingHorizontal: 5 },
-    badgePass: { backgroundColor: colors.successBg },
-    badgeFail: { backgroundColor: colors.dangerBg },
-    badgeNeutral: { backgroundColor: colors.surface },
-    badgeText: { fontSize: 11, fontWeight: '700', color: colors.textSecondary },
     error: { color: colors.danger, textAlign: 'center' },
     hint: { color: colors.textSecondary, fontSize: 12, textAlign: 'center' },
     cta: {
@@ -1065,7 +832,7 @@ const createStyles = (colors: Colors) =>
     // The live counter while a reply streams, where its meta line will land.
     streamElapsed: { marginTop: 6, marginLeft: 2 },
     emptyWrap: { alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingTop: 48 },
-    onboardRows: { gap: 16, marginVertical: 10, paddingHorizontal: 8 },
+    onboardRows: { alignSelf: 'stretch', gap: 16, marginVertical: 10, paddingHorizontal: 8 },
     onboardRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
     onboardText: { color: colors.textSecondary, fontSize: 13.5, lineHeight: 20, flex: 1 },
     emptyTitle: { color: colors.text, fontSize: 17, fontWeight: '700' },
@@ -1084,7 +851,6 @@ const createStyles = (colors: Colors) =>
       paddingHorizontal: 14,
       paddingVertical: 9,
     },
-    suggestionDisabled: { opacity: 0.5 },
     suggestionText: { color: colors.textSecondary, fontSize: 13 },
     jumpBtn: {
       position: 'absolute',

@@ -1,14 +1,6 @@
-# The model is on disk (run.sh waited for it). Back to the chat, send "Hi",
-# then "What up", each after the previous reply has finished. Then kill the app
-# and relaunch it: the system prefix must come back from the disk checkpoint
-# (no second "Preparing" prefill), and a tool request ("battery") must run on
-# that cached prefix.
-#
-# Timed the SAME way on every version of the app, so a baseline build and a
-# current build are comparable: from send to the moment the composer's button
-# stops reading "Stop generating" (the reply is complete). Older builds have
-# no "first word" line, so that cannot be the yardstick. run.sh computes the
-# durations from the timestamps it puts on these steps.
+# The model is on disk (run.sh waited for it). Use the app the way a person
+# would: small talk, phone actions, a question and its follow-up, a lookup, a
+# relaunch, a new chat. run.sh reads the timings from the app's own log.
 appId: com.whisper.app
 ---
 # stopApp: false keeps the running process, as a user switching back would.
@@ -21,50 +13,34 @@ appId: com.whisper.app
       - tapOn: "Wait"
 - runFlow:
     when:
-      visible: "Delete Llama 3.2 3B Instruct"
+      visible: "Delete Gemma 4 E2B"
     commands:
+      - takeScreenshot: 04-downloaded
       - back
 - extendedWaitUntil:
     visible: "Ask anything…"
-    timeout: 1800000
-- takeScreenshot: 03-model-ready
-- tapOn: "Ask anything…"
-- inputText: "Hi"
-- tapOn: "Send message"
+    timeout: 60000
+- takeScreenshot: 05-getting-ready
 - extendedWaitUntil:
-    visible: "Stop generating"
-    timeout: 15000
-    optional: true
-- extendedWaitUntil:
-    notVisible: "Stop generating"
+    visible: ".* on this phone"
     timeout: 900000
-- takeScreenshot: 04-first-reply
-# The reply must be words. Build f3a9b6e answered every chat message with the
-# planner's raw {"respond": true}, and this flow - which only timed replies -
-# passed it.
-- assertNotVisible:
-    text: '.*"respond".*'
-- assertNotVisible:
-    text: '.*\{"tool".*'
-- tapOn: "Ask anything…"
-- inputText: "What up"
-- tapOn: "Send message"
-- extendedWaitUntil:
-    visible: "Stop generating"
-    timeout: 15000
-    optional: true
-- extendedWaitUntil:
-    notVisible: "Stop generating"
-    timeout: 900000
-- takeScreenshot: 04b-second-reply
-# The reply must be words. Build f3a9b6e answered every chat message with the
-# planner's raw {"respond": true}, and this flow - which only timed replies -
-# passed it.
-- assertNotVisible:
-    text: '.*"respond".*'
-- assertNotVisible:
-    text: '.*\{"tool".*'
-# Cold relaunch: a new process, the checkpoint restored from disk.
+- takeScreenshot: 06-ready
+- runFlow: { file: say.yaml, env: { MESSAGE: "Hi", SHOT: "10-hi" } }
+- runFlow: { file: say.yaml, env: { MESSAGE: "How much battery do I have left?", SHOT: "11-battery" } }
+# The emulator sits at 100 % and charging; "full" is a right answer too.
+- assertVisible:
+    text: '.*(\d+ ?%|[Ff]ull).*'
+- runFlow: { file: say.yaml, env: { MESSAGE: "Set an alarm for 7 tomorrow morning", SHOT: "12-alarm", CARD: "Allow" } }
+- assertVisible: '.*7:00.*'
+- runFlow: { file: say.yaml, env: { MESSAGE: "Remind me to call the plumber in 2 hours", SHOT: "13-reminder-denied", CARD: "Deny" } }
+- assertVisible: '.*(won.t).*'
+- runFlow: { file: say.yaml, env: { MESSAGE: "How tall is Mount Everest?", SHOT: "14-everest" } }
+- assertVisible: '.*(8,?84\d|29,?03\d).*'
+- runFlow: { file: say.yaml, env: { MESSAGE: "And who climbed it first?", SHOT: "15-follow-up" } }
+- assertVisible: '.*(Hillary|Norgay).*'
+- runFlow: { file: say.yaml, env: { MESSAGE: "What is on my calendar this week?", SHOT: "16-calendar" } }
+- runFlow: { file: say.yaml, env: { MESSAGE: "Search the web for the latest Android version", SHOT: "17-web" } }
+# Cold relaunch: a new process, the same conversation.
 - launchApp:
     stopApp: true
 - runFlow:
@@ -73,29 +49,32 @@ appId: com.whisper.app
     commands:
       - tapOn: "Wait"
 - extendedWaitUntil:
-    visible: "Ask anything…"
-    timeout: 900000
-- takeScreenshot: 07-relaunched
-- tapOn: "Ask anything…"
-- inputText: "How much battery do I have left?"
-- tapOn: "Send message"
+    visible: ".* on this phone"
+    timeout: 300000
+- takeScreenshot: 20-relaunched
+- runFlow: { file: say.yaml, env: { MESSAGE: "Which mountain did I ask you about?", SHOT: "21-remembers" } }
+- assertVisible: '.*Everest.*'
+# A new chat starts clean.
+- tapOn: "Menu: chats, settings and models"
+- tapOn: "Start a new chat"
 - extendedWaitUntil:
-    visible: "Stop generating"
+    visible: "Private AI on your phone"
+    timeout: 10000
+- runFlow: { file: say.yaml, env: { MESSAGE: "My favourite colour is teal", SHOT: "22-new-chat" } }
+- runFlow: { file: say.yaml, env: { MESSAGE: "Which mountain did I ask you about?", SHOT: "23-new-chat-clean" } }
+- assertNotVisible: '.*Everest.*'
+# Back and forth: the assistant has to follow into each conversation.
+- tapOn: "Menu: chats, settings and models"
+- tapOn: "Open chat: Hi"
+- runFlow: { file: say.yaml, env: { MESSAGE: "Who did you say climbed it first?", SHOT: "24-first-chat-again" } }
+- assertVisible: '.*(Hillary|Norgay).*'
+- tapOn: "Menu: chats, settings and models"
+- tapOn: "Open chat: My favourite colour is teal"
+- runFlow: { file: say.yaml, env: { MESSAGE: "What is my favourite colour?", SHOT: "25-second-chat-again" } }
+- assertVisible: '.*[Tt]eal.*'
+# What the steps cost, on the app's own screen.
+- openLink: whisper://activity
+- extendedWaitUntil:
+    visible: "Activity & speed"
     timeout: 15000
-    optional: true
-- extendedWaitUntil:
-    notVisible: "Stop generating"
-    timeout: 900000
-- takeScreenshot: 08-tool-reply
-# The battery answer carries the actual level: a percentage, or "full" (the
-# emulator sits at 100% and charging, and run 47352316878 answered "I have a
-# full battery and it's charging." - correct, but no digits).
-- assertVisible:
-    text: '.*(\d+ ?%|[Ff]ull).*'
-# The reply must be words. Build f3a9b6e answered every chat message with the
-# planner's raw {"respond": true}, and this flow - which only timed replies -
-# passed it.
-- assertNotVisible:
-    text: '.*"respond".*'
-- assertNotVisible:
-    text: '.*\{"tool".*'
+- takeScreenshot: 30-activity

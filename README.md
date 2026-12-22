@@ -1,54 +1,43 @@
 # Whisper
 
-A bare-bones React Native (Expo) chat app that runs LLMs fully **on-device,
-offline** via [`llama.rn`](https://github.com/mybigday/llama.rn) (llama.cpp).
-No servers. Models are downloaded, deleted, and switched **inside the app** —
-including any custom GGUF from Hugging Face. Multimodal models (with a mmproj
-file) can look at images.
+A private assistant for Android that runs entirely on the phone. It chats, looks
+at pictures, listens and speaks, and gets things done: alarms, reminders,
+calendar, contacts, calls and messages, maps, web search, the torch and more.
+No account and no server; it works in flight mode.
+
+The model is [Gemma 4 E2B](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm)
+on Google's [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM) runtime,
+on the phone's GPU where possible. It is a one-time 2.3 GB download inside the
+app.
 
 ## How it works
 
-- `src/engines/` — engine abstraction. One interface (`load / generate / stop /
-  unload`), one implementation per runtime. Today that's `LlamaEngine`
-  (llama.cpp via llama.rn); a LiteRT-LM engine for `.litertlm` Gemma builds can
-  slot in without touching the UI.
-- `src/models/catalog.ts` — built-in model catalog (Gemma 4 E2B recommended;
-  E4B gated behind a 12 GB RAM warning) with per-model engine, URLs, size, and
-  minimum-RAM metadata.
-- `src/models/ModelManager.ts` — download with progress (crash-safe `.part`
-  staging), cancel, delete, active-model selection, and user-added custom GGUF
-  URLs. State persists to a JSON file in the app's documents directory.
-- `app/index.tsx` — chat screen (streams tokens, image attach when the active
-  model supports vision).
-- `app/models.tsx` — model manager screen (download / cancel / delete / switch,
-  device RAM + free-storage readout, add custom GGUF URLs).
+[docs/engine.md](docs/engine.md) explains the engine: one pass per message,
+nothing read twice, and how to check both. In short:
 
-### Memory guardrails
+- `modules/whisper-engine/`: the native engine, a small Kotlin core that also
+  runs on a computer for testing
+- `src/engine/`: the assistant: prompt format, tools, the turn loop
+- `src/models/`: the model catalog, downloads, storage
+- `src/voice/`: speech recognition (whisper.cpp), speech, live conversation
+- `src/chat/`, `app/`: the chat transcript and the screens
 
-An 8 GB Android phone can't hold Gemma 4 **E4B** as a GGUF: llama.cpp
-materializes all ~8B raw params (~5 GB) plus a ~1 GB F16 mmproj in RAM — unlike
-Google's LiteRT-LM, which memory-maps the per-layer embeddings. The catalog
-records each model's minimum RAM and the models screen warns (using the actual
-device RAM via `expo-device`) before you download something that will crash
-the device. **E2B** (~3.4 GB download) is the recommended default and runs
-comfortably in 8 GB.
-
-Because it uses a native module, this **cannot run in Expo Go** — it needs a
-custom dev build.
+It uses native modules, so it **cannot run in Expo Go**; it needs its own build.
+On iOS the app builds, but there is no engine for it yet.
 
 ## Setup
 
 1. **Install deps**
    ```bash
-   npm install
+   npm install --legacy-peer-deps
    ```
 
-2. **Build & run** (real device or simulator; native build required)
+2. **Build & run** (a real phone is best; needs JDK 17 and the Android SDK)
    ```bash
-   npm run ios       # or: npm run android
+   npm run android
    ```
    This runs `expo prebuild` + a native build automatically. On first launch,
-   pick a model on the **Models** screen and download it (E2B ≈ 3.4 GB).
+   pick a model on the **Models** screen and download it (E2B is 2.3 GB).
 
 ### Build a standalone Android APK (no EAS account)
 
@@ -64,22 +53,13 @@ the APK — download them from the in-app Models screen.
 
 ### Building on Windows
 
-Three machine-specific notes from building v1.2.0 on an 8 GB / 12-thread
+Two machine-specific notes from building v1.2.0 on an 8 GB / 12-thread
 Windows laptop (nothing here applies to macOS):
 
-- **Install with scripts off**: llama.rn's postinstall shells out to the
-  system `tar` to unpack its native artifacts, and GNU tar (Git Bash) reads
-  `C:\...` as a remote host. `npm install --ignore-scripts` then
-  `npx patch-package`, and unpack the artifact yourself:
-  download
-  `llama-rn-android-jni-libs.tar.gz` from the llama.rn release matching the
-  installed version, verify its sha256 against
-  `node_modules/llama.rn/install/native-artifacts.json`, and extract it into
-  `node_modules/llama.rn/` (it unpacks to `android/src/main/jniLibs/`).
-- **Cap native parallelism**: `whisper.cpp` / `llama.cpp` at `-O3` need ~2-3 GB
+- **Cap native parallelism**: `whisper.cpp` at `-O3` needs ~2-3 GB
   per clang process. Ninja runs one per core, so 12 threads OOM the linker
-  ("LLVM ERROR: out of memory") on 8 GB. The `patches/llama.rn+*.patch` and
-  `patches/whisper.rn+*.patch` add `-DCMAKE_JOB_POOLS=compile=2;link=2`, and
+  ("LLVM ERROR: out of memory") on 8 GB. The
+  `patches/whisper.rn+*.patch` adds `-DCMAKE_JOB_POOLS=compile=2;link=2`, and
   `android/gradle.properties` (regenerated by prebuild — re-add after
   `prebuild --clean`) sets `org.gradle.workers.max=4`.
 - **JDK 17 + Android SDK**: `winget install EclipseAdoptium.Temurin.17.JDK`,
@@ -87,10 +67,3 @@ Windows laptop (nothing here applies to macOS):
   `ndk;27.1.12297006`, `cmake;3.22.1`. Point `android/local.properties` at the
   SDK with forward slashes (`sdk.dir=C:/...`) — backslash escapes break
   properties parsing.
-
-## Notes
-
-- iOS gets Metal GPU offload; Android runs models on CPU (a 2–4B model on CPU
-  is usable but not fast — expect a wait per reply).
-- GGUFs carry their own chat template, so prompts are formatted correctly per
-  model.

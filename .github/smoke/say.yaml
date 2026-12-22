@@ -1,0 +1,31 @@
+# Send ${MESSAGE} and wait for the whole reply, then keep a picture of it as
+# ${SHOT}. ${CARD} is what to answer if the app asks first ("Allow" or "Deny").
+appId: com.whisper.app
+---
+- tapOn: "Ask anything…"
+- inputText: ${MESSAGE}
+- tapOn: "Send message"
+- extendedWaitUntil:
+    visible: "Stop generating"
+    timeout: 10000
+    optional: true
+- runFlow:
+    when:
+      true: ${typeof CARD !== 'undefined'}
+    commands:
+      - extendedWaitUntil:
+          visible: "${CARD}: .*"
+          timeout: 240000
+      - takeScreenshot: ${SHOT}-card
+      - tapOn: "${CARD}: .*"
+- extendedWaitUntil:
+    notVisible: "Stop generating"
+    timeout: 300000
+- takeScreenshot: ${SHOT}
+# The buttons under the newest reply are the last thing in the list. If they
+# cannot be seen, the chat did not scroll all the way.
+- extendedWaitUntil:
+    visible: "Copy reply"
+    timeout: 10000
+# A reply is words, never the markers the model writes calls with.
+- assertNotVisible: '.*(<\|tool|tool_call|call:[a-z_]+\{).*'
