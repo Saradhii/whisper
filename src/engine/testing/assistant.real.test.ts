@@ -28,6 +28,8 @@ describe.skipIf(why)('the real model', () => {
   const assistant = new Assistant(native, phone.device, () => NOW);
   const rows: { group: string; ok: boolean; seen: number; total: number }[] = [];
   // WHISPER_ONLY=alarm,torch runs just the requests that contain a word.
+  // The same answer every time, unless WHISPER_TEMPERATURE asks for the app's own (0.7).
+  const temperature = Number(process.env.WHISPER_TEMPERATURE ?? 0);
   const only = process.env.WHISPER_ONLY?.split(',').map((w) => w.trim().toLowerCase());
   const wanted = (s: Scenario) => !only || only.some((w) => s.say.toLowerCase().includes(w));
 
@@ -36,7 +38,7 @@ describe.skipIf(why)('the real model', () => {
     const t = Date.now();
     const info = await assistant.load(
       { modelPath, cacheDir: process.env.WHISPER_CACHE ?? '/tmp/whisper-model-cache', backend: 'cpu', vision: true, contextTokens: Number(process.env.WHISPER_CONTEXT ?? 4096) },
-      { style: { temperature: 0, topK: 1, maxTokens: 512 } },
+      { style: temperature ? { temperature, maxTokens: 1024 } : { temperature: 0, topK: 1, maxTokens: 512 } },
     );
     console.log(`loaded on ${info.backend}: weights ${info.ms} ms, ready ${Date.now() - t} ms`);
   }, 300_000);

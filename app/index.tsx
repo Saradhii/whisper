@@ -127,7 +127,7 @@ export default function Chat() {
   const lastBubbleTextRef = useRef('');
   // The user pressed stop on this turn.
   const stoppedRef = useRef(false);
-  // The conversation this screen created by saving its first message.
+  // The conversation this screen just created by saving its first message.
   const savedHere = useRef<string | null>(null);
   // Generation counter. Every callback of turn N (tokens, tool events,
   // confirmations, the completion path) is dropped once N is no longer current,
@@ -188,7 +188,9 @@ export default function Chat() {
   // The assistant follows. A new chat gets its id when its first message is
   // saved; that is the same conversation, not another one.
   useEffect(() => {
-    if (convId === null || convId !== savedHere.current) Engine.openStoredChat();
+    const justSaved = convId !== null && convId === savedHere.current;
+    savedHere.current = null; // coming back to it later is a switch like any other
+    if (!justSaved) Engine.openStoredChat();
   }, [convId]);
 
   // Keep the screen on while a reply is being written.

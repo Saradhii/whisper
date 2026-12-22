@@ -60,8 +60,18 @@ appId: com.whisper.app
 - extendedWaitUntil:
     visible: "Private AI on your phone"
     timeout: 10000
-- runFlow: { file: say.yaml, env: { MESSAGE: "Which mountain did I ask you about?", SHOT: "22-new-chat" } }
+- runFlow: { file: say.yaml, env: { MESSAGE: "My favourite colour is teal", SHOT: "22-new-chat" } }
+- runFlow: { file: say.yaml, env: { MESSAGE: "Which mountain did I ask you about?", SHOT: "23-new-chat-clean" } }
 - assertNotVisible: '.*Everest.*'
+# Back and forth: the assistant has to follow into each conversation.
+- tapOn: "Menu: chats, settings and models"
+- tapOn: "Open chat: Hi"
+- runFlow: { file: say.yaml, env: { MESSAGE: "Who did you say climbed it first?", SHOT: "24-first-chat-again" } }
+- assertVisible: '.*(Hillary|Norgay).*'
+- tapOn: "Menu: chats, settings and models"
+- tapOn: "Open chat: My favourite colour is teal"
+- runFlow: { file: say.yaml, env: { MESSAGE: "What is my favourite colour?", SHOT: "25-second-chat-again" } }
+- assertVisible: '.*[Tt]eal.*'
 # What the steps cost, on the app's own screen.
 - openLink: whisper://activity
 - extendedWaitUntil:
