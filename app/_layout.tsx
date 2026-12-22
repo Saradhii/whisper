@@ -19,6 +19,9 @@ import { ThemeProvider, Touchable, useTheme, useThemedStyles, type Colors } from
 // loading the model underneath it.
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
+// A notification may open another screen first. The way back is still the chat.
+export const unstable_settings = { initialRouteName: 'index' };
+
 // Without a handler, scheduled reminders are silently suppressed while the
 // app is foregrounded (SDK 52+ default) — a "remind me in 2 minutes" that the
 // user watches never appear reads as the assistant lying.

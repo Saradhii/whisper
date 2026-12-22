@@ -56,6 +56,9 @@ function preferences(): Preferences {
 /** Have this model in memory. Does nothing when it already is, or is on its way. */
 export async function ensureLoaded(spec: ModelSpec): Promise<void> {
   if (status?.id === spec.id && status.phase !== 'failed') return;
+  // A download that finishes off screen. Nothing protects the memory it would
+  // take there; installLifecycle() loads it on return.
+  if (AppState.currentState === 'background') return;
   const mine: EngineStatus = { id: spec.id, phase: 'loading' };
   setStatus(mine);
   const from = Date.now();

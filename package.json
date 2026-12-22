@@ -13,6 +13,7 @@
     "test:live": "vitest run --config vitest.live.config.ts",
     "test:model": "vitest run --config vitest.real.config.ts --reporter=verbose",
     "engine:host": "cd modules/whisper-engine/host && gradle installDist",
+    "test:download": "cd modules/whisper-download/host && gradle test",
     "check": "npm run typecheck && npm run lint && npm run test",
     "build:apk": "npm run check && expo prebuild --platform android --clean --no-install && cd android && ./gradlew assembleRelease --console=plain -q",
     "postinstall": "patch-package"

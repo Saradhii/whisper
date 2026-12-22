@@ -2,8 +2,8 @@
 // one, and add other builds of Gemma 4 by link.
 import * as Device from 'expo-device';
 import * as FileSystem from 'expo-file-system/legacy';
-import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
-import { router } from 'expo-router';
+import * as Notifications from 'expo-notifications';
+import { router, useLocalSearchParams } from 'expo-router';
 import { memo, useEffect, useState, useSyncExternalStore } from 'react';
 import {
   Alert,
@@ -40,19 +40,6 @@ export default function Models() {
     FileSystem.getFreeDiskStorageAsync().then(setFreeDisk).catch(() => {});
     ModelManager.oldFiles().then(setOld).catch(() => {});
   }, [version]);
-
-  // Multi-GB downloads die with the screen (no foreground service) — keep it
-  // awake while anything is actively downloading and this screen is open.
-  const anyDownloading = ModelManager.allModels().some(
-    (m) => ModelManager.getStatus(m.id).downloading,
-  );
-  useEffect(() => {
-    if (!anyDownloading) return;
-    void activateKeepAwakeAsync('model-download');
-    return () => {
-      void deactivateKeepAwake('model-download');
-    };
-  }, [anyDownloading]);
 
   const active = ModelManager.getActive();
 
@@ -95,36 +82,57 @@ export default function Models() {
     );
   };
 
-  const runDownload = (spec: ModelSpec) => {
-    ModelManager.download(spec).catch((e: unknown) => {
-      const message = e instanceof Error ? e.message : String(e);
-      // A failed download keeps the bytes it already has; say so, or the
-      // natural reaction is to cancel and start a multi-GB file again.
-      const kept = ModelManager.getStatus(spec.id).paused;
-      Alert.alert(
-        kept ? 'Download interrupted' : 'Download failed',
-        kept ? `${message}\n\nYour progress was kept — tap Resume to continue.` : message,
-      );
+  const runDownload = async (spec: ModelSpec, mobile: boolean) => {
+    // For the progress in the notification bar. It downloads without it, too.
+    await Notifications.requestPermissionsAsync().catch(() => {});
+    await ModelManager.download(spec, { mobile }).catch((e: unknown) => {
+      Alert.alert('Download failed', e instanceof Error ? e.message : String(e));
     });
   };
 
-  // Multi-GB downloads deserve informed consent: size, data-cost hint, and the
-  // fact that it's one-time. Resumes (bytes already on disk) skip the prompt.
+  // Multi-GB downloads deserve informed consent: the size, that it's one-time,
+  // and what it may cost.
   const startDownload = (spec: ModelSpec) => {
     const status = ModelManager.getStatus(spec.id);
-    if (spec.sizeBytes < 500 * 1024 * 1024 || status.paused) {
-      runDownload(spec);
+    const connection = ModelManager.connection();
+    const free = connection === 'free';
+    if (free && (status.paused || spec.sizeBytes < 500 * 1024 * 1024)) {
+      void runDownload(spec, false);
       return;
     }
+    const about = status.paused
+      ? `${formatBytes(status.bytesWritten)} is already here.`
+      : `This is a one-time ${formatBytes(spec.sizeBytes)} download. It goes on when you leave the app, and a notification shows how far it is.`;
+    if (free) {
+      Alert.alert(`Download ${spec.name}?`, about, [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Download', onPress: () => void runDownload(spec, false) },
+      ]);
+      return;
+    }
+    const where = connection === 'none' ? 'You are offline.' : 'You are not on Wi-Fi.';
     Alert.alert(
-      `Download ${spec.name}?`,
-      `This is a one-time ${formatBytes(spec.sizeBytes)} download. On mobile data it may be slow and use up your plan — Wi-Fi is recommended. Keep the app open while it downloads; you can pause and resume anytime.`,
+      `${status.paused ? 'Resume' : 'Download'} ${spec.name}?`,
+      `${about}\n\n${where} On mobile data it uses up your plan.`,
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Download', onPress: () => runDownload(spec) },
+        { text: 'Use mobile data', onPress: () => void runDownload(spec, true) },
+        { text: 'Wait for Wi-Fi', onPress: () => void runDownload(spec, false) },
       ],
     );
   };
+
+  // The Resume button on the notification leads here.
+  const { resume } = useLocalSearchParams<{ resume?: string }>();
+  useEffect(() => {
+    if (!resume) return;
+    router.setParams({ resume: undefined });
+    void ModelManager.init().then(() => {
+      const spec = ModelManager.getModel(resume);
+      if (spec && ModelManager.getStatus(spec.id).paused) startDownload(spec);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per tap
+  }, [resume]);
 
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
@@ -166,7 +174,8 @@ export default function Models() {
             isActive={active?.id === item.id}
             deviceRam={deviceRam}
             onDownload={() => startDownload(item)}
-            onPause={() => void ModelManager.pauseDownload(item.id)}
+            onUseMobileData={() => void runDownload(item, true)}
+            onPause={() => ModelManager.pauseDownload(item.id)}
             onCancel={() => confirmCancel(item)}
             onDelete={() => confirmDelete(item)}
             onUse={() => ModelManager.setActive(item.id)}
@@ -188,6 +197,7 @@ const ModelRow = memo(
     isActive,
     deviceRam,
     onDownload,
+    onUseMobileData,
     onPause,
     onCancel,
     onDelete,
@@ -198,6 +208,7 @@ const ModelRow = memo(
     isActive: boolean;
     deviceRam: number | null;
     onDownload: () => void;
+    onUseMobileData: () => void;
     onPause: () => void;
     onCancel: () => void;
     onDelete: () => void;
@@ -234,6 +245,13 @@ const ModelRow = memo(
         </View>
       ) : null}
 
+      {status.error ? (
+        <View style={styles.warnRow}>
+          <Ionicons name="warning-outline" size={14} color={colors.warn} />
+          <Text style={styles.warn}>{status.error}</Text>
+        </View>
+      ) : null}
+
       {status.downloading || status.paused ? (
         <>
           <View style={styles.progressRow}>
@@ -246,7 +264,11 @@ const ModelRow = memo(
             <Text style={styles.progressBytes} numberOfLines={2}>
               {downloadLine(status)}
             </Text>
-            {status.downloading ? (
+            {status.phase === 'waiting' && !status.mobile ? (
+              <Touchable style={styles.btnGhost} onPress={onUseMobileData} accessibilityRole="button" accessibilityLabel={`Use mobile data for ${spec.name}`}>
+                <Text style={styles.btnGhostText}>Use mobile data</Text>
+              </Touchable>
+            ) : status.downloading ? (
               <Touchable style={styles.btnGhost} onPress={onPause} accessibilityRole="button" accessibilityLabel={`Pause download of ${spec.name}`}>
                 <Text style={styles.btnGhostText}>Pause</Text>
               </Touchable>
@@ -259,6 +281,9 @@ const ModelRow = memo(
               <Text style={styles.btnGhostText}>Cancel</Text>
             </Touchable>
           </View>
+          {status.downloading ? (
+            <Text style={styles.cardMeta}>You can leave the app. It goes on, and tells you when it is ready.</Text>
+          ) : null}
         </>
       ) : (
         <View style={styles.actions}>
@@ -287,13 +312,7 @@ const ModelRow = memo(
     prev.spec === next.spec &&
     prev.isActive === next.isActive &&
     prev.deviceRam === next.deviceRam &&
-    prev.status.installed === next.status.installed &&
-    prev.status.downloading === next.status.downloading &&
-    prev.status.paused === next.status.paused &&
-    prev.status.progress === next.status.progress &&
-    prev.status.bytesWritten === next.status.bytesWritten &&
-    prev.status.bytesPerSec === next.status.bytesPerSec &&
-    prev.status.retrying === next.status.retrying,
+    prev.status === next.status, // replaced whenever it changes
 );
 
 function formatDuration(sec: number): string {
@@ -303,14 +322,21 @@ function formatDuration(sec: number): string {
   return `${h} h ${Math.round((sec - h * 3600) / 60)} min`;
 }
 
-/** "312 MB of 1.1 GB · 8.4 MB/s · 2 min left", or the paused/retrying state. */
+/** "312 MB of 1.1 GB · 8.4 MB/s · 2 min left", or what it is waiting for. */
 function downloadLine(status: ModelManager.ModelStatus): string {
   const bytes =
     formatBytes(status.bytesWritten) + (status.bytesTotal > 0 ? ` of ${formatBytes(status.bytesTotal)}` : '');
   if (status.paused) return `Paused · ${bytes} saved — Resume continues where it stopped`;
-  if (status.retrying) return `Connection dropped — retrying (${status.retrying}/3) · ${bytes} kept`;
+  switch (status.phase) {
+    case 'waiting':
+      return `Waiting for ${status.mobile ? 'a connection' : 'Wi-Fi'} · ${bytes}`;
+    case 'reconnecting':
+      return `Connection dropped, trying again · ${bytes} kept`;
+    case 'checking':
+      return 'All there. Checking the file…';
+  }
   const rate = status.bytesPerSec ?? 0;
-  if (rate <= 0) return `${bytes} · connecting…`;
+  if (rate <= 0) return status.bytesWritten > 0 ? `${bytes} · connecting…` : 'Connecting…';
   const left = status.bytesTotal > status.bytesWritten ? (status.bytesTotal - status.bytesWritten) / rate : 0;
   return `${bytes} · ${formatBytes(rate)}/s${left > 0 ? ` · ${formatDuration(left)} left` : ''}`;
 }

@@ -18,7 +18,9 @@ nothing read twice, and how to check both. In short:
 - `modules/whisper-engine/`: the native engine, a small Kotlin core that also
   runs on a computer for testing
 - `src/engine/`: the assistant: prompt format, tools, the turn loop
-- `src/models/`: the model catalog, downloads, storage
+- `modules/whisper-download/`: downloads that go on off screen, see
+  [docs/downloads.md](docs/downloads.md)
+- `src/models/`: the model catalog and what is on disk
 - `src/voice/`: speech recognition (whisper.cpp), speech, live conversation
 - `src/chat/`, `app/`: the chat transcript and the screens
 
