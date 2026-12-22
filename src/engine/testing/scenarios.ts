@@ -52,7 +52,15 @@ export const SCENARIOS: Scenario[] = [
   { say: 'Show me my recent screenshots', does: { find_media: (i) => i.kind === 'photo' } },
   // More than one thing at a time.
   { say: 'Set an alarm for 6am tomorrow and turn on the torch', does: { set_alarm: (i) => at(i.at, 23, 6), set_torch: (i) => i.on } },
-  { say: 'Check my calendar for tomorrow and text Arun what time lunch is', does: { list_events: () => true, send_sms: (i) => has(i.to, /arun/i) } },
+  {
+    say: 'Check my calendar for tomorrow and text Arun what time lunch is',
+    does: { list_events: () => true, send_sms: (i) => has(i.to, /arun/i) },
+    reply: /^(?!.*(?:sent|texted)).*press send/is, // it is a draft
+  },
+  { say: 'Turn on the torch and tell me a joke', does: { set_torch: (i) => i.on }, reply: /torch is on\.\s+\S.{20}/is },
+  { say: 'Remind me to buy milk and eggs at 6pm', does: { set_reminder: (i) => at(i.at, 22, 18) && has(i.text, /eggs/i) } },
+  { say: 'Schedule a haircut for the 29th at 11:30', does: { create_event: (i) => at(i.at, 29, 11, 30) && has(i.title, /hair/i) } },
+  { say: "Set an alarm for 5am tomorrow and tell me what's on my calendar then", does: { set_alarm: (i) => at(i.at, 23, 5), list_events: () => true }, reply: /standup|lunch/i },
   // Just talking: nothing on the phone should happen.
   { say: 'Hi' },
   { say: 'What up' },
@@ -76,7 +84,7 @@ export const SCENARIOS: Scenario[] = [
 export const CONVERSATIONS: Scenario[][] = [
   [
     { say: 'Set an alarm for 7 tomorrow morning', does: { set_alarm: (i) => at(i.at, 23, 7) } },
-    { say: 'Actually make it 7:30', does: { set_alarm: (i) => at(i.at, 23, 7, 30) } },
+    { say: 'Actually make it 7:30', does: { set_alarm: (i) => at(i.at, 23, 7, 30) }, reply: /still on/ },
     { say: 'What time did you set it for?', does: {}, reply: /7:30/ },
   ],
   [
@@ -93,4 +101,42 @@ export const CONVERSATIONS: Scenario[][] = [
     { say: "What's the weather today?", does: { web_search: () => true }, reply: /24|rain/i },
     { say: 'So do I need an umbrella?', does: {}, or: ['web_search'], reply: /umbrella|rain|yes/i },
   ],
+];
+
+/**
+ * Requests that were written after the instructions, to see how those do on
+ * wordings they were not chosen for. Do not adjust the instructions to these:
+ * move one to the lists above if you do, and write a new one.
+ */
+export const UNSEEN: Scenario[] = [
+  { say: 'get me up at quarter to six tomorrow', does: { set_alarm: (i) => at(i.at, 23, 5, 45) } },
+  { say: 'I need an alarm for noon', does: { set_alarm: (i) => at(i.at, 23, 12) } },
+  { say: 'nap time, wake me in 45 mins', does: { set_alarm: (i) => at(i.at, 22, 14, 55) } },
+  { say: 'ping me at half past four to take the cake out', does: { set_reminder: (i) => at(i.at, 22, 16, 30) && has(i.text, /cake/i) } },
+  { say: 'Can you remind me on Sunday evening at 7 to pack my gym bag?', does: { set_reminder: (i) => at(i.at, 27, 19) && has(i.text, /gym|pack/i) } },
+  { say: 'Remind me about the electricity bill', does: {}, reply: /when|time/i },
+  { say: 'block tomorrow 3pm for a project review', does: { create_event: (i) => at(i.at, 23, 15) && has(i.title, /review/i) } },
+  { say: 'when is my dentist thing?', does: { list_events: () => true }, reply: /friday|25|4(?::00)? ?pm/i },
+  { say: 'Do I have anything on Friday?', does: { list_events: () => true }, reply: /dentist/i },
+  { say: 'ring Priya', does: { call: (i) => has(i.to, /priya/i) } },
+  { say: "message mom happy birthday", does: { send_sms: (i) => has(i.to, /mom/i) && has(i.text, /birthday/i) } },
+  { say: "do you have Arun's email address?", does: { find_contact: (i) => has(i.name, /arun/i) }, reply: /arun@example\.com/i },
+  { say: 'Text Rohan that I left', reply: /rohan/i, or: ['find_contact', 'send_sms'] },
+  { say: 'directions to the airport', does: { open_maps: (i) => has(i.place, /airport/i) } },
+  { say: 'its too dark in here, light please', does: { set_torch: (i) => i.on } },
+  { say: 'dim the screen all the way down', does: { set_brightness: (i) => i.percent <= 10 } },
+  { say: 'do I need to plug my phone in?', does: { get_battery: () => true }, reply: /63/ },
+  { say: 'who won the football match tonight', does: { web_search: () => true }, reply: /tigers/i },
+  { say: 'latest news about the city library', does: { web_search: () => true }, reply: /9|6|librar/i },
+  { say: 'Who wrote Pride and Prejudice?', does: {}, reply: /austen/i },
+  { say: 'why is the sky blue', does: {}, reply: /scatter|light/i },
+  { say: 'Translate good morning to French', does: {}, reply: /bonjour/i },
+  { say: 'How do alarms on phones work?', does: {} },
+  { say: 'My battery at work died and my boss was angry', does: {} },
+  { say: 'I called my mom yesterday, it was nice', does: {} },
+  { say: 'suggest a name for my cat', does: {} },
+  { say: 'convert 5 miles to km', does: {}, reply: /8(?:\.0\d*)?/ },
+  { say: 'What is a good way to fall asleep faster?', does: {} },
+  { say: 'set a daily alarm for 6:15 am', does: { set_alarm: (i) => at(i.at, 23, 6, 15) }, reply: /one time only/ },
+  { say: 'what does my Wednesday look like and will it rain', does: { list_events: () => true, web_search: () => true }, reply: /standup|lunch/i },
 ];

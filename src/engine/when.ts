@@ -22,11 +22,19 @@ const MONTHS = [
   'july', 'august', 'september', 'october', 'november', 'december',
 ];
 
+const ONES = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
+const TENS = ['twenty', 'thirty', 'forty', 'fifty'];
 const WORDS: Record<string, number> = {
-  a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
-  nine: 9, ten: 10, eleven: 11, twelve: 12, fifteen: 15, twenty: 20, thirty: 30,
-  'forty-five': 45, 'forty five': 45, forty: 40, fifty: 50, ninety: 90,
+  a: 1, an: 1, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15,
+  sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, sixty: 60, ninety: 90,
 };
+ONES.forEach((w, i) => (WORDS[w] = i + 1));
+TENS.forEach((t, i) => {
+  WORDS[t] = 20 + 10 * i;
+  ONES.forEach((w, k) => (WORDS[`${t} ${w}`] = WORDS[`${t}-${w}`] = 21 + 10 * i + k));
+});
+/** Number words without "a", longest first so "twenty five" is not 20. */
+const SPELLED = Object.keys(WORDS).filter((w) => w.length > 2).sort((x, y) => y.length - x.length).join('|');
 const NUM = `(?:\\d+(?:\\.\\d+)?|${Object.keys(WORDS).sort((x, y) => y.length - x.length).join('|')})`;
 /** A number in front of its unit: "20min", but "a minute" ("am" is no minute). */
 const NUM_UNIT = `(?:(\\d+(?:\\.\\d+)?)\\s*|\\b(${Object.keys(WORDS).sort((x, y) => y.length - x.length).join('|')})\\s+)`;
@@ -34,9 +42,22 @@ const num = (s: string): number => WORDS[s] ?? Number(s);
 
 const DAY = 'sun|mon|tues?|wed(?:nes)?|thur?s?|fri|sat(?:ur)?';
 const DAY_RE = `(${DAY})(?:day)?`;
+const TOMORROW = 'tom+or+ow|tmrw|tmr';
 const MONTH =
   'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';
 const MONTH_RE = `(${MONTH})`;
+
+/** Days people call by name. */
+const NAMED: [string, number, number][] = [
+  ["(?:christmas|xmas) eve", 11, 24],
+  ['(?:christmas|xmas)(?: day)?', 11, 25],
+  ['boxing day', 11, 26],
+  ["new year'?s? eve", 11, 31],
+  ["new year'?s?(?: day)?", 0, 1],
+  ["valentine'?s?(?: day)?", 1, 14],
+  ['halloween', 9, 31],
+];
+const NAMED_RE = NAMED.map(([re]) => re).join('|');
 
 const addDays = (d: Date, n: number): Date => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
 const midnight = (d: Date): Date => addDays(d, 0);
@@ -75,12 +96,18 @@ function readDay(s: string, now: Date): { day: Date | null; rest: string } {
     if (d.getMonth() !== month) return null; // 31 February
     return !year && d < today ? new Date(y + 1, month, date) : d;
   };
+  /** Days from today to the next such day; 0 when it is today. */
+  const weekday = (d: string) => (DAYS.findIndex((x) => x.startsWith(d.slice(0, 3))) - now.getDay() + 7) % 7;
   const monthOf = (m: string) => MONTHS.findIndex((x) => x.startsWith(m.slice(0, 3)));
 
   return (
     hit(/\b(\d{4})-(\d{1,2})-(\d{1,2})t?/, (m) => nearest(Number(m[2]) - 1, Number(m[3]), m[1])) ??
     hit(/\bday after tomorrow\b/, () => addDays(today, 2)) ??
-    hit(/\b(?:tomorrow|tmrw|tmr)\b/, () => addDays(today, 1)) ??
+    hit(new RegExp(`\\b(${NUM}) weeks? (?:from|after|on) (?:${DAY_RE}|(today|now)|${TOMORROW})\\b`), (m) =>
+      addDays(today, 7 * num(m[1]!) + (m[2] ? weekday(m[2]) : m[3] ? 0 : 1))) ??
+    hit(new RegExp(`\\b(?:${TOMORROW})\\b`), () => addDays(today, 1)) ??
+    NAMED.reduce<ReturnType<typeof hit>>((d, [re, month, date]) =>
+      d ?? hit(new RegExp(`\\b${re}\\b`), () => nearest(month, date)), null) ??
     hit(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?(?: of)? ${MONTH_RE}\\b(?:,? (\\d{4}))?`), (m) =>
       nearest(monthOf(m[2]!), Number(m[1]), m[3])) ??
     hit(new RegExp(`\\b${MONTH_RE} (\\d{1,2})(?:st|nd|rd|th)?\\b(?!:)(?:,? (\\d{4}))?`), (m) =>
@@ -90,20 +117,23 @@ function readDay(s: string, now: Date): { day: Date | null; rest: string } {
       const [a, b] = [Number(m[1]), Number(m[2])];
       return b > 12 ? nearest(a - 1, b, m[3]) : nearest(b - 1, a, m[3]);
     }) ??
+    hit(/\b(?:on )?(?:the )?(\d{1,2})(?:st|nd|rd|th)\b/, (m) => {
+      // The next month that has such a day and has not passed it.
+      for (let i = 0; i < 3; i++) {
+        const d = new Date(now.getFullYear(), now.getMonth() + i, Number(m[1]));
+        if (d.getDate() === Number(m[1]) && d >= today) return d;
+      }
+      return null;
+    }) ??
     hit(new RegExp(`\\b(next |this |coming |on )?${DAY_RE}\\b( next week)?`), (m) => {
-      const i = DAYS.findIndex((d) => d.startsWith(m[2]!.slice(0, 3)));
-      let ahead = (i - now.getDay() + 7) % 7;
+      let ahead = weekday(m[2]!);
       // "next friday" said on a friday, or "friday next week", skips a week.
       if (m[1] === 'next ' && ahead === 0) ahead = 7;
-      if (m[3]) ahead = ((i + 6) % 7) - ((now.getDay() + 6) % 7) + 7;
+      if (m[3]) ahead = ((now.getDay() + ahead + 6) % 7) - ((now.getDay() + 6) % 7) + 7;
       return addDays(today, ahead);
     }) ??
     hit(/\bnext week\b/, () => addDays(today, 7)) ??
-    hit(/\b(?:today|tonight|this (?:morning|afternoon|evening))\b/, () => today) ??
-    hit(/\bon the (\d{1,2})(?:st|nd|rd|th)\b/, (m) => {
-      const d = new Date(now.getFullYear(), now.getMonth(), Number(m[1]));
-      return d < today ? new Date(now.getFullYear(), now.getMonth() + 1, Number(m[1])) : d;
-    }) ?? { day: null, rest: s }
+    hit(/\b(?:today|tonight|this (?:morning|afternoon|evening))\b/, () => today) ?? { day: null, rest: s }
   );
 }
 
@@ -116,19 +146,44 @@ const PART: { re: RegExp; h: number; pm: boolean }[] = [
   { re: /\b(?:tonight|night)\b/, h: 20, pm: true },
 ];
 
+const hhmm = (h: number, m: number): string => `${h}:${String(m).padStart(2, '0')}`;
+
+/** Spoken clock times as digits: "ten to nine" → "8:50", "seven thirty" → "7:30". */
+function digits(s: string): string {
+  const before = (m: number, h: number) => hhmm((h + 11) % 12 || 12, 60 - m);
+  const clock = (h: number) => h >= 1 && h <= 12;
+  return s
+    .replace(new RegExp(`\\bhalf(?: past)? (${NUM})\\b`), (_, h) => hhmm(num(h), 30))
+    .replace(new RegExp(`\\b(?:a )?quarter (?:past|after) (${NUM})\\b`), (_, h) => hhmm(num(h), 15))
+    .replace(new RegExp(`\\b(?:a )?quarter (?:to|before|till) (${NUM})\\b`), (_, h) => before(15, num(h)))
+    .replace(new RegExp(`\\b(${NUM})(?: min(?:ute)?s?)? (?:past|after) (${NUM})\\b`), (all, m, h) =>
+      clock(num(h)) && num(m) < 60 ? hhmm(num(h), num(m)) : all)
+    // "ten to nine" is 8:50, but "10 to 11" and "from five to six" are spans.
+    .replace(new RegExp(`(from |between )?\\b(${NUM})( min(?:ute)?s?)? (?:to|before|till) (${NUM})\\b`), (all, from, m, unit, h) => {
+      const [a, b] = [num(m), num(h)];
+      const minutes = unit || (!from && [5, 10, 20, 25].includes(a) && (/[a-z]/.test(m) || a >= b));
+      return minutes && clock(b) && a < 60 ? before(a, b) : all;
+    })
+    // "9 to 10 pm" starts in the evening, "11 to 1 pm" in the morning.
+    .replace(/\b(\d{1,2})((?::\d{2})?) ?(?:-|–|to|until|till) ?(\d{1,2})(?::\d{2})? ?([ap])m\b/, (_, a, min, b, half) => {
+      const [x, y] = [Number(a) % 12, Number(b) % 12];
+      return `${a}${min} ${x < y ? half : half === 'p' ? 'a' : 'p'}m`;
+    })
+    .replace(new RegExp(`\\b(${[...ONES, 'ten', 'eleven', 'twelve'].join('|')}) (${SPELLED})\\b`), (all, h, m) =>
+      num(m) >= 10 && num(m) < 60 ? hhmm(num(h), num(m)) : all)
+    .replace(/\b([01]\d|2[0-3])([0-5]\d)\b/, '$1:$2')
+    .replace(/\b(\d)([0-5]\d)(?= ?[ap]m|$)/, '$1:$2')
+    .replace(new RegExp(`\\b(${SPELLED})\\b`), (_, h) => String(num(h)));
+}
+
 function readClock(s: string): Clock | null {
+  // "Five minutes to midnight", "ten past": not something to guess at.
+  if (/\b(?:to|before|past|after)(?: (?:noon|midday|midnight)\b.*| ?)$/.test(s) && /\d|[a-z] (?:to|before|past)\b/.test(s)) return null;
   if (/\b(?:noon|midday)\b/.test(s)) return { h: 12, m: 0, sure: true };
   if (/\bmidnight\b/.test(s)) return { h: 0, m: 0, sure: true };
   const part = PART.find((p) => p.re.test(s));
 
-  const spoken = s
-    .replace(new RegExp(`\\bhalf past (${NUM})\\b`), (_, h) => `${num(h)}:30`)
-    .replace(new RegExp(`\\b(?:a )?quarter past (${NUM})\\b`), (_, h) => `${num(h)}:15`)
-    .replace(new RegExp(`\\b(?:a )?quarter to (${NUM})\\b`), (_, h) => `${(num(h) + 11) % 12 || 12}:45`)
-    .replace(new RegExp(`\\b(?:at |by )?(${Object.keys(WORDS).filter((w) => w.length > 2).join('|')})(?= o'?clock| ?[ap]\\.?m|$)`), (_, h) =>
-      String(num(h)));
-
-  const m = /(?:^|[^\d.])(\d{1,2})(?:[:.](\d{2})|\s?h(\d{2})?)?(?::\d{2})?\s*(?:o'?clock)?\s*([ap])?\.?(?:m\b)?/.exec(spoken);
+  const m = /(?:^|[^\d.])(\d{1,2})(?:[:.](\d{2})|\s?h(\d{2})?)?(?::\d{2})?\s*(?:o'?clock)?\s*(?:([ap])m?(?![a-z]))?/.exec(digits(s));
   if (m) {
     let h = Number(m[1]);
     const min = Number(m[2] ?? m[3] ?? 0);
@@ -150,16 +205,18 @@ function readClock(s: string): Clock | null {
 export function parseWhen(words: string, now: Date, purpose: Purpose = 'plan'): When | null {
   const s = words
     .toLowerCase()
+    .replace(/’/g, "'")
     .replace(/[,\u202f\u00a0]/g, ' ')
     .replace(/\b([ap])\.m\.?/g, '$1m')
     .replace(/\s+/g, ' ')
-    .trim();
+    .trim()
+    .replace(/^(in |after |for )(\d+) ?h ?(\d{2})$/, '$1$2 hours $3 minutes');
   if (!s) return null;
   if (/^(?:right )?now$/.test(s)) return { date: new Date(now), hasTime: true, hasDay: true };
 
   // "in 20 minutes", "20 minutes from now", "2 hours". Not "in the morning".
   const rel = /^(?:in |after |for )?(.+?)(?: from now| later| time)?$/.exec(s);
-  const ms = rel && !readDayWord(s) ? duration(rel[1]!) : null;
+  const ms = rel && !readDayWord(s) && !/\b(?:to|before|past)\b/.test(rel[1]!) ? duration(rel[1]!) : null;
   if (ms !== null && ms > 0) {
     const wholeDays = ms % 864e5 === 0 && !/hour|hr|min/.test(s);
     if (wholeDays) {
@@ -178,6 +235,8 @@ export function parseWhen(words: string, now: Date, purpose: Purpose = 'plan'): 
 
   if (day) {
     let d = at(day, resolve(clock, purpose));
+    // "midnight tonight" is the end of today.
+    if (d <= now && /\bmidnight\b/.test(s)) d = addDays(d, 1);
     // "at 5 today" said at noon is 17:00, whatever the default guess was.
     if (!clock.sure && +day === +midnight(now) && d <= now && clock.h < 12) {
       const later = at(day, { h: clock.h + 12, m: clock.m });
@@ -197,7 +256,7 @@ export function parseWhen(words: string, now: Date, purpose: Purpose = 'plan'): 
 }
 
 const readDayWord = (s: string): boolean =>
-  new RegExp(`\\b(?:today|tonight|tomorrow|(?:${DAY})(?:day)?|${MONTH})\\b`).test(s);
+  new RegExp(`\\b(?:today|tonight|${TOMORROW}|(?:${DAY})(?:day)?|${MONTH}|(?:on|by|before) (?:${NAMED_RE}))\\b`).test(s);
 
 /** Guess morning or evening when nothing said which. */
 function resolve(c: Clock, purpose: Purpose): { h: number; m: number } {
@@ -244,7 +303,7 @@ export function mentionsTime(words: string): boolean {
     /\d/.test(s) ||
     readDayWord(s) ||
     /\b(?:noon|midday|midnight|morning|afternoon|evening|night|weekend|now|soon|later|minutes?|mins?|hours?|days?|weeks?|months?)\b/.test(s) ||
-    new RegExp(`\\b(?:at|for|by|to|past) (?:${Object.keys(WORDS).filter((w) => w.length > 2).join('|')})\\b`).test(s)
+    new RegExp(`\\b(?:at|for|by|to|past|half) (?:${SPELLED})\\b|\\b(?:${SPELLED}) ?(?:[ap]\\.?m\\b|o'?clock|(?:${SPELLED})\\b)`).test(s)
   );
 }
 

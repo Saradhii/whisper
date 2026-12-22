@@ -1,6 +1,6 @@
 // A phone made of plain data: every tool answers from a small fixed world, in
 // the words the real device layer uses.
-import { describeEvents, said, type CalendarEntry, type Device, type Outcome, type ToolName } from '../tools';
+import { act, describeEvents, handOver, said, type CalendarEntry, type Device, type Outcome, type ToolName } from '../tools';
 
 const PEOPLE: Record<string, { phone: string; email: string }> = {
   Mom: { phone: '+1 555 0100', email: 'mom@example.com' },
@@ -22,11 +22,10 @@ export function fakePhone(clock: () => Date): { device: Device; done: Done[] } {
     { title: 'Dentist', at: day(3, 16), place: 'City Dental' },
   ];
   const to = (who: string, say: (name: string) => string): Outcome => {
-    if (/[@\d]/.test(who)) return { result: 'done', say: say(who) };
+    if (/[@\d]/.test(who)) return handOver(say(who));
     const name = person(who);
-    return name ? { result: 'done', say: say(name) } : { result: 'not found', say: said.noContact(who) };
+    return name ? handOver(say(name)) : act(said.noContact(who));
   };
-  const act = (say: string): Outcome => ({ result: say, say });
 
   const device: Device = {
     set_alarm: async (i) => act(said.alarm(i.at, clock())),

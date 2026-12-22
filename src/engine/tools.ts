@@ -322,6 +322,36 @@ export function describeEvents(events: CalendarEntry[], from: Date, to: Date, no
   return `On the calendar for ${span}:\n${lines.join('\n')}`;
 }
 
+/** Answered by the action itself; the model is not asked again. */
+export const act = (say: string): Outcome => ({ result: say, say });
+/** Opened for the user to finish. The model has to know, or it claims "I've sent it". */
+export const handOver = (say: string): Outcome => ({
+  result: `${say} (Not sent or called yet. Only the user can do that.)`,
+  say,
+});
+
+/**
+ * "Actually, make it 7:30" sets a second alarm: Android lets no app take back
+ * the first one. The user has to know that it will still ring.
+ */
+const CORRECTION = /\b(?:actually|instead|change|move|make it|make that|not|rather|sorry)\b/i;
+const EARLIER: { [K in ToolName]?: { made: RegExp; note: string } } = {
+  set_alarm: { made: /^Alarm set for/m, note: 'The earlier alarm is still on. You can turn it off in your clock app.' },
+  set_reminder: { made: /^I'll remind you/m, note: "You'll still get the earlier reminder too." },
+  create_event: { made: /^Added “/m, note: 'The earlier entry is still there. You can delete it in your calendar app.' },
+};
+const REPEATS = /\b(?:(?:every|each) (?:\w*day|morning|afternoon|evening|night|week|weekend|month|hour)|daily|weekly|weekdays)\b/i;
+
+/** What the user may take for granted about an action, but is not so. */
+export function caveat(name: ToolName, message: string, lastReply: string): string {
+  const e = EARLIER[name];
+  if (!e) return '';
+  return (
+    (CORRECTION.test(message) && e.made.test(lastReply) ? ` ${e.note}` : '') +
+    (REPEATS.test(message) ? " This is for one time only: I can't make it repeat yet." : '')
+  );
+}
+
 export const said = {
   alarm: (at: Date, now: Date) => `Alarm set for ${sayWhen(at, now)}.`,
   reminder: (what: string, at: Date, now: Date) => `I'll remind you ${sayWhen(at, now)}: ${what}.`,

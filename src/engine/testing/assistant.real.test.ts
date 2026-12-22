@@ -13,7 +13,7 @@ import { Assistant } from '../assistant';
 import type { ToolName } from '../tools';
 import { fakePhone } from './fakePhone';
 import { missing, startHost } from './host';
-import { CONVERSATIONS, NOW, SCENARIOS, type Scenario } from './scenarios';
+import { CONVERSATIONS, NOW, SCENARIOS, UNSEEN, type Scenario } from './scenarios';
 
 const PICTURE = path.join(__dirname, 'shapes.jpg');
 
@@ -27,9 +27,9 @@ describe.skipIf(why)('the real model', () => {
   const phone = fakePhone(() => NOW);
   const assistant = new Assistant(native, phone.device, () => NOW);
   const rows: { group: string; ok: boolean; seen: number; total: number }[] = [];
-  // WHISPER_ONLY=alarm,torch runs just the requests that contain a word.
   // The same answer every time, unless WHISPER_TEMPERATURE asks for the app's own (0.7).
   const temperature = Number(process.env.WHISPER_TEMPERATURE ?? 0);
+  // WHISPER_ONLY=alarm,torch runs just the requests that contain a word.
   const only = process.env.WHISPER_ONLY?.split(',').map((w) => w.trim().toLowerCase());
   const wanted = (s: Scenario) => !only || only.some((w) => s.say.toLowerCase().includes(w));
 
@@ -96,6 +96,15 @@ describe.skipIf(why)('the real model', () => {
     }
     const wrong = rows.filter((r) => !r.ok).length;
     expect(wrong).toBeLessThanOrEqual(3);
+  }, 900_000);
+
+  it('handles requests the instructions were not chosen for', async () => {
+    const before = rows.length;
+    for (const s of UNSEEN.filter(wanted)) {
+      await assistant.openChat([]);
+      await run(s, 'unseen');
+    }
+    expect(rows.slice(before).filter((r) => !r.ok).length).toBeLessThanOrEqual(UNSEEN.length / 4);
   }, 900_000);
 
   it('keeps track of a conversation', async () => {

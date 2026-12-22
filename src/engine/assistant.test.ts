@@ -59,12 +59,69 @@ describe('a turn', () => {
     expect(t.model.log[1]!.text).toContain('Team standup');
   });
 
-  it('carries on after an action when more was asked for', async () => {
+  it('says each outcome as it happens when more was asked for, and drops a bare OK', async () => {
     const t = await setup();
-    t.model.says(call('set_torch', { on: true }), call('get_battery'), 'Torch on, and you have 63%.');
+    t.model.says(call('set_torch', { on: true }), call('get_battery'), 'OK.');
     const r = await t.a.ask('Turn on the torch and tell me my battery', t.hooks);
     expect(t.phone.done.map((d) => d.name)).toEqual(['set_torch', 'get_battery']);
-    expect(r.text).toBe('Torch on, and you have 63%.');
+    expect(r.text).toBe('The torch is on. Your battery is at 63%, not charging.');
+    // It is shown before the model is asked what else there is to do.
+    const second = t.model.log.filter((l) => l.op === 'generate')[1]!.text;
+    expect(second).toContain('The user has been told this');
+  });
+
+  it('adds the rest of a request behind the action', async () => {
+    const t = await setup();
+    t.model.says(call('set_torch', { on: true }), "Okay, here's one: why did the bulb blush?");
+    const r = await t.a.ask('Turn on the torch and tell me a joke', t.hooks);
+    expect(r.text).toBe("The torch is on. Okay, here's one: why did the bulb blush?");
+  });
+
+  it('says that a corrected alarm does not replace the first', async () => {
+    const t = await setup();
+    t.model.says(call('set_alarm', { when: '7 tomorrow morning' }), call('set_alarm', { when: '7:30 tomorrow morning' }));
+    expect((await t.a.ask('Alarm at 7 tomorrow morning', t.hooks)).text).toBe('Alarm set for tomorrow at 7:00 AM.');
+    expect((await t.a.ask('Actually make it 7:30', t.hooks)).text).toBe(
+      'Alarm set for tomorrow at 7:30 AM. The earlier alarm is still on. You can turn it off in your clock app.',
+    );
+  });
+
+  it('says nothing of the sort about a second alarm that was wanted', async () => {
+    const t = await setup();
+    t.model.says(call('set_alarm', { when: '7 tomorrow morning' }), call('set_alarm', { when: '8 tomorrow morning' }));
+    await t.a.ask('Alarm at 7 tomorrow morning', t.hooks);
+    expect((await t.a.ask('Set another one for 8', t.hooks)).text).toBe('Alarm set for tomorrow at 8:00 AM.');
+  });
+
+  it('keeps the answer to a question that came with an action', async () => {
+    const t = await setup();
+    const both = 'I have set an alarm for 5 am tomorrow and here is what is on your calendar: lunch with Priya at 1:00 PM.';
+    t.model.says(call('set_alarm', { when: '5am tomorrow' }), call('list_events', { when: 'tomorrow' }), both);
+    const r = await t.a.ask("Set an alarm for 5am tomorrow and tell me what's on my calendar", t.hooks);
+    expect(r.text).toBe('Alarm set for tomorrow at 5:00 AM. Here is what is on your calendar: lunch with Priya at 1:00 PM.');
+  });
+
+  it('shows what was found when the model only reports the action', async () => {
+    const t = await setup();
+    t.model.says(call('set_alarm', { when: '5am tomorrow' }), call('list_events', { when: 'tomorrow' }), 'OK.');
+    const r = await t.a.ask("Set an alarm for 5am tomorrow and tell me what's on my calendar", t.hooks);
+    expect(r.text).toMatch(/^Alarm set for tomorrow at 5:00 AM\. [\s\S]*Lunch with Priya/);
+  });
+
+  it('says that an alarm does not repeat', async () => {
+    const t = await setup();
+    t.model.says(call('set_alarm', { when: 'every day at 7am' }));
+    expect((await t.a.ask('Wake me every day at 7am', t.hooks)).text).toBe(
+      "Alarm set for tomorrow at 7:00 AM. This is for one time only: I can't make it repeat yet.",
+    );
+  });
+
+  it('does not say the same outcome twice', async () => {
+    const t = await setup();
+    t.model.says(call('set_torch', { on: true }), call('set_torch', { on: true }));
+    const r = await t.a.ask('Torch on and quickly', t.hooks);
+    expect(t.phone.done).toHaveLength(1);
+    expect(r.text).toBe('The torch is on.');
   });
 
   it('shows what was found when the model has nothing to add', async () => {

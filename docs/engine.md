@@ -17,6 +17,10 @@ message ─▶ model ─┬─▶ words ─────────────�
 - **Actions answer for themselves.** "Alarm set for 7:00 am tomorrow" comes from
   the code that set it. Nobody waits for a model to paraphrase a success, and it
   cannot claim something that did not happen.
+- **Several things at once** ("set an alarm and turn on the torch") are said one
+  by one as they happen, and the model goes on with what is left. Anything it
+  then says about the actions themselves is left out (`closing.ts`): it liked to
+  claim it had sent a message that was only drafted.
 - **Lookups go back to the model**, because someone has to read the web page.
 - **Code decides what code can decide.** The model passes on the user's words
   ("tomorrow morning at 7", "mom"); `when.ts` and `contacts.ts` turn them into a
@@ -49,6 +53,7 @@ for small talk and no snapshot on disk any more.
 | `modules/whisper-engine/host/` | the same file, run on a computer |
 | `src/engine/format.ts` | how Gemma 4 writes turns and tool calls |
 | `src/engine/assistant.ts` | the loop above |
+| `src/engine/closing.ts` | what the model may add behind an action |
 | `src/engine/tools.ts` | the tools: what the model is told, what is checked, what is said |
 | `src/engine/device.ts` | the tools: what they do on the phone |
 | `src/engine/runtime.ts` | the one assistant of the app, and when it is in memory |
@@ -79,7 +84,8 @@ WHISPER_MODEL=/path/gemma-4-E2B-it.litertlm JAVA_HOME=/path/jdk-25 npm run test:
 
 `test:model` runs the shipping TypeScript and the shipping native code against
 the shipping model, with a pretend phone behind the tools. It checks what was
-done and prints every reply. **Read the replies.**
+done and prints every reply. **Read the replies.** It always gives the same
+answers; `WHISPER_TEMPERATURE=0.7` runs it the way the app does.
 
 Every pull request also installs the app on an emulator and uses it
 (`.github/smoke`): downloads the model, chats, sets an alarm, relaunches. The

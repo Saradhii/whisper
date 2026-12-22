@@ -9,9 +9,10 @@
 // are evaluated at load, a chat is opened before it is typed into, and the
 // step from one turn to the next is written as soon as a reply ends. What is
 // left when a message is sent is the message itself.
+import { Closing } from './closing';
 import { format as f, ReplyReader, type ToolCall, type Turn } from './format';
 import type { LoadInfo, LoadOptions, NativeEngine, StepStats, Style } from './native.types';
-import { AskUser, isTool, prepareCall, TOOL_SPECS, type Device, type Outcome } from './tools';
+import { AskUser, isTool, prepareCall, caveat, TOOL_SPECS, type Device, type Outcome } from './tools';
 
 export type ToolStatus = 'running' | 'done' | 'denied' | 'error';
 
@@ -66,12 +67,14 @@ export function systemPrompt(date: Date, extra = '', tools = true): string {
 const TOOL_ADVICE = `\
  Answer questions yourself: you know facts, how-tos, recipes, history, science and maths. \
 Use a tool only when the user wants something done on the phone, asks what is in their calendar, \
-contacts or files, or needs live information.
+contacts or files, or needs live information. \
+Remember what the user tells you in this chat, and use it.
 
 Examples:
 "How tall is Everest?" - you know this: answer.
+"What can I cook tonight?" - you know recipes: suggest a dish.
 "My friend moved to Delhi" - just talk about it.
-"Where does my friend live?" - they told you: Delhi.
+Then "Where does my friend live?" - Delhi, as they said.
 "Will it rain today?" - web_search.
 "What's Tom's number?" - find_contact.`;
 
@@ -80,6 +83,9 @@ export const VOICE_NOTE =
 
 /** The message asks for more than one thing, so one action may not be all. */
 const hasMore = (s: string): boolean => /\b(?:and|then|also|after that|plus)\b|[;&]/i.test(s);
+
+/** Added to the result of an action when the request may ask for more. */
+const ALREADY_TOLD = ' The user has been told this. Do what is left of the request. If nothing is left, write only OK.';
 
 export class Assistant {
   private options: Options | null = null;
@@ -219,13 +225,19 @@ export class Assistant {
       reply.text += t;
       hooks.onText(t);
     };
+    /** Pass on what an action has to say, once. */
+    const told = new Set<string>();
+    const tell = (s: string) => {
+      if (!told.has(s)) say(s);
+      told.add(s);
+    };
     const { turns, chat } = this;
     let heard = [...turns.slice(-6).map((t) => t.content), message].join('\n');
     const done = new Map<string, string>();
     let input = f.ask(message);
     /** What the native side still has to be told before the next turn. */
     let closing: string | null = null;
-    let lookedUp = '';
+    let owed = '';
 
     try {
       for (let step = 0; step < MAX_STEPS && closing === null; step++) {
@@ -233,16 +245,27 @@ export class Assistant {
           reply.stopped = true;
           break;
         }
+        const show = (s: string) => {
+          reply.text += s;
+          hooks.onText(s);
+        };
+        // Behind an action the model may only add what is new.
+        let joined = false;
+        const closer = told.size
+          ? new Closing((s) => {
+              if (joined) show(s);
+              else say(s.trimStart());
+              joined = true;
+            }, !!owed)
+          : null;
         const reader = new ReplyReader(
-          (s) => {
-            reply.text += s;
-            hooks.onText(s);
-          },
+          (s) => (closer ? closer.push(s) : show(s)),
           (name) => hooks.onIntent?.(name),
         );
         const before = reply.text;
         const stats = await this.native.generate(input, (s) => reader.push(s));
         reader.finish();
+        closer?.finish();
         this.position = stats.position;
         reply.steps.push({ kind: 'model', stats, wrote: reply.text.slice(before.length) });
         if (stats.stopped || turn.stopped) {
@@ -253,35 +276,34 @@ export class Assistant {
         if (!reader.calls.length) {
           reply.cut = stats.outputTokens >= o.style.maxTokens;
           // A lookup the model had nothing to add to still has an answer.
-          if (!reply.text.trim() && lookedUp) say(lookedUp);
+          if (owed && !reply.text.slice(before.length).trim()) say(owed);
           closing = f.next(reply.cut);
           break;
         }
 
-        const results: { name: string; result: string }[] = [];
-        const outcomes: (Outcome & { final: boolean })[] = [];
+        const outcomes: (Outcome & { name: string; final: boolean })[] = [];
         for (const call of reader.calls) {
-          const out = await this.run(call, heard, done, hooks, reply);
-          outcomes.push(out);
-          results.push({ name: call.name, result: out.result });
+          outcomes.push({ name: call.name, ...(await this.run(call, message, heard, done, hooks, reply)) });
           if (turn.stopped) break;
         }
         if (turn.stopped) {
           reply.stopped = true;
           break;
         }
-        const settled = outcomes.every((x) => x.say !== undefined);
+        const words = outcomes.flatMap((x) => x.say ?? []);
         const last = outcomes.some((x) => x.final) || step === MAX_STEPS - 1;
-        if (last || (settled && !hasMore(message))) {
-          const words =
-            outcomes.flatMap((x) => x.say ?? []).join(' ') || "I couldn't finish that. Try asking for one thing at a time.";
-          if (words) say(words);
-          closing = f.settled(results, words);
+        if (last || (words.length === outcomes.length && !hasMore(message))) {
+          if (!words.length) words.push("I couldn't finish that. Try asking for one thing at a time.");
+          words.forEach(tell);
+          closing = f.settled(outcomes, words.join(' '));
           break;
         }
-        lookedUp = outcomes.map((x) => x.say ?? x.result).join('\n');
-        heard += `\n${lookedUp}`; // an address a lookup found may be used
-        input = f.results(results);
+        words.forEach(tell);
+        const found = outcomes.filter((x) => x.say === undefined).map((x) => x.result);
+        // A lookup before an action was there to serve it; one after it is a question.
+        if (found.length || words.length) owed = found.join('\n');
+        heard += `\n${outcomes.map((x) => x.result).join('\n')}`; // an address a lookup found may be used
+        input = f.results(outcomes.map((x) => (x.say === undefined ? x : { name: x.name, result: x.result + ALREADY_TOLD })));
       }
     } catch (e) {
       this.open = false;
@@ -347,6 +369,7 @@ export class Assistant {
 
   private async run(
     call: ToolCall,
+    message: string,
     heard: string,
     done: Map<string, string>,
     hooks: Hooks,
@@ -377,6 +400,11 @@ export class Assistant {
       }
       hooks.onTool?.({ name: p.name, label, status: 'running' });
       const out = await p.run(this.device);
+      if (out.say) {
+        const note = caveat(p.name, message, this.turns.at(-1)?.content ?? '');
+        out.say += note;
+        out.result += note;
+      }
       hooks.onTool?.({ name: p.name, label, status: 'done' });
       done.set(key, out.say ?? out.result);
       return finish(out);

@@ -13,7 +13,7 @@ import { Linking, Platform } from 'react-native';
 import { setTorch } from '@/src/torch/Torch';
 
 import { isEmail, isNumber, pickPerson, searchTerms, type Person } from './contacts';
-import { AskUser, describeEvents, mediaMatches, said, type Device, type Outcome } from './tools';
+import { act, AskUser, describeEvents, handOver, mediaMatches, said, type Device } from './tools';
 import { cap, excerpt, htmlToText, parseSearchResults, searchSummary } from './web';
 import { sayDay } from './when';
 
@@ -21,9 +21,6 @@ const SEARCH_TIMEOUT_MS = 10_000;
 /** Reading the first result makes answers better, but is not worth a long wait. */
 const FIRST_RESULT_TIMEOUT_MS = 2_500;
 const MAX_BODY = 512 * 1024;
-
-/** Answered by the action itself; the model is not asked again. */
-const act = (say: string): Outcome => ({ result: say, say });
 
 async function allow(request: Promise<{ granted: boolean }>, what: string): Promise<void> {
   if (!(await request).granted) {
@@ -185,13 +182,13 @@ export const device: Device = {
   async call({ to }) {
     const { who, address } = await reach(to, 'phones');
     await openApp(`tel:${encodeURIComponent(address)}`, 'make calls');
-    return act(said.call(who));
+    return handOver(said.call(who));
   },
 
   async send_sms({ to, text }) {
     const { who, address } = await reach(to, 'phones');
     await openApp(`sms:${encodeURIComponent(address)}?body=${encodeURIComponent(text)}`, 'send texts');
-    return act(said.sms(who));
+    return handOver(said.sms(who));
   },
 
   async send_email({ to, subject, body }) {
@@ -200,7 +197,7 @@ export const device: Device = {
       `mailto:${encodeURIComponent(address)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`,
       'send email',
     );
-    return act(said.email(who));
+    return handOver(said.email(who));
   },
 
   async open_maps({ place }) {

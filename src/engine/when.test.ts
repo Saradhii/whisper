@@ -20,6 +20,38 @@ const alarm = (s: string) => {
 describe('parseWhen', () => {
   it.each([
     ['7am tomorrow', '12/23 07:00'],
+    ['29th at 11:30', '12/29 11:30'],
+    ['3pm on the 29th', '12/29 15:00'],
+    ['the 5th', '1/5'],
+    ['friday the 1st at 2pm', '1/1 14:00'],
+    ['ten to nine tonight', '12/22 20:50'],
+    ['10 to 9 tonight', '12/22 20:50'],
+    ['20 to 8 tomorrow morning', '12/23 07:40'],
+    ['twenty past six', '12/22 18:20'],
+    ['5 past 8 tomorrow morning', '12/23 08:05'],
+    ['twenty five past 7 am', '12/23 07:25'],
+    ['half 5', '12/22 17:30'],
+    ['half seven tomorrow', '12/23 07:30'],
+    ['seven thirty tomorrow', '12/23 07:30'],
+    ['six forty five pm', '12/22 18:45'],
+    ['at seven tomorrow', '12/23 07:00'],
+    ['at nine tonight', '12/22 21:00'],
+    ['seven in the evening', '12/22 19:00'],
+    ['11 at night', '12/22 23:00'],
+    ['1830', '12/22 18:30'],
+    ['730pm', '12/22 19:30'],
+    ['in twenty five minutes', '12/22 14:35'],
+    ['in 1h30', '12/22 15:40'],
+    ['midnight tonight', '12/23 00:00'],
+    ['3 to 4 pm tomorrow', '12/23 15:00'],
+    ['9 to 10 pm', '12/22 21:00'],
+    ['11 to 1pm tomorrow', '12/23 11:00'],
+    ['10 to 11am friday', '12/25 10:00'],
+    ['a week from friday', '1/1'],
+    ['two weeks from tomorrow', '1/6'],
+    ['christmas eve 6pm', '12/24 18:00'],
+    ["new year's eve at 11pm", '12/31 23:00'],
+    ['christmas', '12/25'],
     ['tomorrow at 9am', '12/23 09:00'],
     ['7 tomorrow morning', '12/23 07:00'],
     ['tomorrow morning at 7', '12/23 07:00'],
@@ -119,4 +151,9 @@ it('says days the way people do', () => {
   expect(sayDay(new Date(2026, 11, 23, 1), NOW)).toBe('tomorrow');
   expect(sayDay(new Date(2026, 11, 26), NOW)).toBe('Saturday');
   expect(sayDay(new Date(2027, 0, 9), NOW)).toContain('2027');
+});
+
+describe('words that do not settle a time', () => {
+  it.each(['ten past', 'five minutes to midnight', 'one hour before noon', 'after lunch', 'in a bit'])('"%s" is asked about', (s) =>
+    expect(plan(s)).toBeNull());
 });
