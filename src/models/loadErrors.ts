@@ -1,11 +1,9 @@
-// Translate raw llama.cpp / native load failures into language a phone user
-// can act on. The engine knows exactly why big models fail on small phones —
-// the user should never have to read "failed to allocate backend buffer".
-// Pure module so it is unit-tested in Node.
+// Turn a native load failure into something a phone user can act on. Nobody
+// should have to read "RESOURCE_EXHAUSTED: failed to allocate tensors".
 import { formatBytes } from './catalog';
 
-const MEMORY_RE = /alloc|memory|oom|buffer|mmap failed/i;
-const CORRUPT_RE = /gguf|magic|corrupt|invalid|unexpected end|parse|bad file/i;
+const MEMORY_RE = /alloc|memory|\boom\b|resource_exhausted|mmap/i;
+const CORRUPT_RE = /magic|corrupt|invalid|unexpected end|parse|not_found|no such file|data_loss|litertlm/i;
 
 export function humanizeLoadError(
   raw: string,

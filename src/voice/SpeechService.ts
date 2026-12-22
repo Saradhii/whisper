@@ -1,5 +1,5 @@
 // On-device speech-to-text via whisper.rn (whisper.cpp — same ggml stack as
-// llama.rn). The whisper model is downloaded once (like the LLMs), cached, and
+// the chat engine). The whisper model is downloaded once (like the LLMs), cached, and
 // loaded lazily on first use. Transcription is batch: record a 16 kHz mono WAV,
 // hand the path to whisper. Only one whisper context is held; it's released
 // under memory pressure via unload().

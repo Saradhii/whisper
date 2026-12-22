@@ -21,27 +21,8 @@ const fs = vi.hoisted(() => {
     pauseAsync: ReturnType<typeof vi.fn>;
     cancelAsync: ReturnType<typeof vi.fn>;
   }[] = [];
-  /** Asset paths present in the APK (the bundled model), and their sizes. */
-  const assets = new Map<string, number>();
-  return { files, downloads, assets, nativeStopHangs: false, platform: 'android' };
+  return { files, downloads, nativeStopHangs: false, platform: 'android' };
 });
-
-// The bundled-model copy (installBundled). Paths come in plain, as RNFS takes
-// them; the fake file system keys on file:// URIs like expo-file-system.
-vi.mock('@dr.pogodin/react-native-fs', () => ({
-  existsAssets: async (path: string) => fs.assets.has(path),
-  copyFileAssets: async (from: string, into: string) => {
-    const size = fs.assets.get(from);
-    if (size === undefined) throw new Error('no asset');
-    fs.files.set('file://' + into, size);
-  },
-  moveFile: async (from: string, to: string) => {
-    const v = fs.files.get('file://' + from);
-    if (v === undefined) throw new Error('ENOENT');
-    fs.files.delete('file://' + from);
-    fs.files.set('file://' + to, v);
-  },
-}));
 
 vi.mock('react-native', () => ({
   Platform: {
@@ -55,6 +36,7 @@ vi.mock('expo-file-system/legacy', () => {
   const size = (v: string | number) => (typeof v === 'number' ? v : v.length);
   return {
     documentDirectory: 'file:///doc/',
+    cacheDirectory: 'file:///cache/',
     EncodingType: { Base64: 'base64' },
     makeDirectoryAsync: async () => {},
     readDirectoryAsync: async (dir: string) =>
@@ -62,8 +44,8 @@ vi.mock('expo-file-system/legacy', () => {
     readAsStringAsync: async (path: string, opts?: { encoding?: string }) => {
       const v = fs.files.get(path);
       if (v === undefined) throw new Error('ENOENT');
-      // Every byte-sized fake file "starts with GGUF".
-      if (opts?.encoding === 'base64') return 'R0dVRg==';
+      // Every byte-sized fake file is a model; one with text in it is not.
+      if (opts?.encoding === 'base64') return typeof v === 'number' ? 'TElURVJUTE0=' : 'PGh0bWw+PGI=';
       return String(v);
     },
     writeAsStringAsync: async (path: string, text: string) => {
@@ -127,8 +109,8 @@ vi.mock('expo-file-system/legacy', () => {
 type Manager = typeof import('./ModelManager');
 let M: Manager;
 let spec: import('./catalog').ModelSpec;
-const PART = () => `file:///doc/models/${spec.files[0]!.filename}.part`;
-const FINAL = () => `file:///doc/models/${spec.files[0]!.filename}`;
+const PART = () => `file:///doc/models/${spec.filename}.part`;
+const FINAL = () => `file:///doc/models/${spec.filename}`;
 
 /** Let queued promise continuations run. */
 const tick = async (n = 20) => {
@@ -142,11 +124,9 @@ beforeEach(async () => {
   fs.downloads.length = 0;
   fs.nativeStopHangs = false;
   fs.platform = 'android';
-  fs.assets.clear();
   M = await import('./ModelManager');
   await M.init();
-  // A single-file catalog model keeps the scenarios readable.
-  spec = M.allModels().find((m) => m.files.length === 1)!;
+  spec = M.allModels()[0]!;
 });
 
 describe('download', () => {
@@ -257,6 +237,18 @@ describe('download', () => {
     await expect(run).rejects.toThrow('HTTP 503');
     expect(fs.files.has(PART())).toBe(false);
     expect(M.getStatus(spec.id).paused).toBe(false);
+  });
+});
+
+describe('a download that is not a model', () => {
+  it('is thrown away', async () => {
+    const run = M.download(spec);
+    await tick();
+    fs.files.set(PART(), '<html>Please sign in</html>');
+    fs.downloads[0]!.finish({ status: 200 });
+    await expect(run).rejects.toThrow("isn't a valid model file");
+    expect(fs.files.has(PART())).toBe(false);
+    expect(M.getStatus(spec.id)).toMatchObject({ installed: false, downloading: false, paused: false });
   });
 });
 
@@ -382,7 +374,7 @@ describe('cancel', () => {
 
 describe('several models', () => {
   it('cancelling one download does not disturb another', async () => {
-    const other = M.allModels().find((m) => m.files.length === 1 && m.id !== spec.id)!;
+    const other = M.allModels().find((m) => m.id !== spec.id)!;
     void M.download(spec);
     void M.download(other);
     await tick();
@@ -392,72 +384,67 @@ describe('several models', () => {
   });
 });
 
-describe('bundled model', () => {
-  const relaunch = async () => {
+describe('files on disk', () => {
+  const start = async (state: object, files: Record<string, number>) => {
     vi.resetModules();
+    fs.files.clear();
+    fs.files.set('file:///doc/model-manager.json', JSON.stringify(state));
+    for (const [name, size] of Object.entries(files)) fs.files.set(`file:///doc/models/${name}`, size);
     M = await import('./ModelManager');
     await M.init();
   };
-  const bundled = async () => {
-    const { BUNDLED_MODEL_ID, bundledAssetPath } = await import('./bundled');
-    const b = M.getModel(BUNDLED_MODEL_ID)!;
-    return { b, asset: bundledAssetPath(b.files[0]!.filename) };
-  };
 
-  it('copies the model out of the APK on first launch and makes it active', async () => {
-    const { b, asset } = await bundled();
-    fs.assets.set(asset, 1000);
-    await relaunch();
-    await vi.waitFor(() => expect(M.getActive()?.id).toBe(b.id));
-    expect(M.getStatus(b.id).installed).toBe(true);
-    expect(M.isBundling()).toBe(false);
-    expect(fs.files.has(`file:///doc/models/${b.files[0]!.filename}.part`)).toBe(false);
+  it('deletes what the engine cached for a model along with it, and nothing else', async () => {
+    await start(
+      { activeId: null, custom: [], paused: [] },
+      { [spec.filename]: 1000 },
+    );
+    fs.files.set(`file:///cache/engine/${spec.filename}_1_2.xnnpack_cache`, 10);
+    fs.files.set('file:///cache/engine/other.litertlm_1_2.xnnpack_cache', 10);
+    await M.remove(spec);
+    expect([...fs.files.keys()].filter((f) => f.startsWith('file:///cache/'))).toEqual([
+      'file:///cache/engine/other.litertlm_1_2.xnnpack_cache',
+    ]);
   });
 
-  it('leaves someone already using another model alone (no takeover, no extra 1 GB copy)', async () => {
-    const { b, asset } = await bundled();
-    const other = M.allModels().find((m) => m.files.length === 1 && m.id !== b.id)!;
-    fs.files.set(`file:///doc/models/${other.files[0]!.filename}`, 1000);
-    await relaunch();
-    M.setActive(other.id);
-    fs.assets.set(asset, 1000);
-    await relaunch();
-    await tick();
-    expect(M.getActive()?.id).toBe(other.id);
-    expect(M.getStatus(b.id).installed).toBe(false);
-  });
-
-  it('never copies it back after the user deleted it', async () => {
-    const { b, asset } = await bundled();
-    fs.assets.set(asset, 1000);
-    await relaunch();
-    await vi.waitFor(() => expect(M.getStatus(b.id).installed).toBe(true));
-    await M.remove(b);
-    await relaunch();
-    await tick();
-    expect(M.getStatus(b.id).installed).toBe(false);
-    expect(M.isBundling()).toBe(false);
-  });
-
-  it('picking it from the list after a delete copies it from the APK, no network', async () => {
-    const { b, asset } = await bundled();
-    fs.assets.set(asset, 1000);
-    await relaunch();
-    await vi.waitFor(() => expect(M.getStatus(b.id).installed).toBe(true));
-    await M.remove(b);
-    await M.download(b);
-    expect(fs.downloads).toHaveLength(0);
-    expect(M.getStatus(b.id)).toMatchObject({ installed: true, downloading: false });
-    expect(M.getActive()?.id).toBe(b.id);
-    await relaunch(); // and the delete no longer blocks the first-launch copy
-    expect(M.getStatus(b.id).installed).toBe(true);
-  });
-
-  it('does nothing in a build without the asset', async () => {
-    const { b } = await bundled();
-    await relaunch();
-    await tick();
-    expect(M.getStatus(b.id).installed).toBe(false);
+  it('starts without a model, and offers the space back without taking it', async () => {
+    await start(
+      {
+        activeId: 'qwen3-1.7b-q4km',
+        custom: [{ id: 'custom-1', name: 'Mine', engine: 'llama', files: [], nCtx: 2048 }],
+        verified: { x: 'pass' },
+        paused: [],
+      },
+      { 'qwen3-1.7b-q4km.gguf': 1000, 'custom-1-mine.gguf': 500 },
+    );
     expect(M.getActive()).toBeNull();
+    expect(M.allModels().some((m) => m.custom)).toBe(false);
+    expect(await M.oldFiles()).toEqual({ models: 2, bytes: 1500 });
+    expect(fs.files.has('file:///doc/models/custom-1-mine.gguf')).toBe(true);
+
+    fs.files.set(`file:///doc/models/${spec.filename}`, 9000);
+    await M.removeOldFiles();
+    expect(await M.oldFiles()).toEqual({ models: 0, bytes: 0 });
+    expect(fs.files.has(`file:///doc/models/${spec.filename}`)).toBe(true);
+  });
+});
+
+describe('adding a model', () => {
+  it('takes a Gemma 4 link and nothing else', () => {
+    const m = M.addCustom({ name: '', url: 'https://example.com/a/my-Gemma-4-E2B.litertlm?download=true' });
+    expect(m).toMatchObject({ name: 'my-Gemma-4-E2B', custom: true });
+    expect(m.filename).toMatch(/^custom-\w+-my-Gemma-4-E2B\.litertlm$/);
+    expect(() => M.addCustom({ name: '', url: 'https://example.com/gemma-4.gguf' })).toThrow('.litertlm');
+    expect(() => M.addCustom({ name: '', url: 'https://example.com/qwen.litertlm' })).toThrow('Gemma 4');
+    expect(() => M.addCustom({ name: '', url: 'file:///gemma-4.litertlm' })).toThrow('link');
+  });
+
+  it('is still there after a restart', async () => {
+    const m = M.addCustom({ name: 'Mine', url: 'https://example.com/gemma-4-x.litertlm' });
+    await tick();
+    vi.resetModules();
+    M = await import('./ModelManager');
+    await M.init();
+    expect(M.getModel(m.id)?.name).toBe('Mine');
   });
 });

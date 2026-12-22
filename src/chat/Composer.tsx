@@ -155,7 +155,7 @@ export default function Composer({
       borderRadius={CARD_RADIUS}
       // Off while the model works. The beam is three runtime-shader passes and
       // a blur redrawn every frame, and the UI/render threads it keeps busy
-      // land on the same big cores as llama's four decode threads — whose
+      // land on the same big cores as the model's threads — whose
       // thread pool stalls whenever one worker is descheduled. Idle is when
       // the decoration is free; the component cross-fades on this prop.
       active={!busy}

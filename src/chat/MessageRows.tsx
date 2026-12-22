@@ -1,11 +1,11 @@
 // The transcript's row components: the user's bubble, the assistant's reply,
-// tool chips, confirmation cards, plan steps and error rows.
+// tool chips, confirmation cards and error rows.
 //
 // The look follows a texting app rather than a dashboard. The user's turns are
 // a neutral bubble on the right; the assistant's replies are plain text on the
 // page, full width, with no bubble at all — the reply is the content, and a
 // second filled shape in a second colour is what made the old transcript read
-// as two unrelated themes. Machinery (tool chips, plan steps) is quieter still:
+// as two unrelated themes. Machinery (tool chips) is quieter still:
 // one muted line each, so a turn with three tool calls stacks into three short
 // lines instead of three pills.
 //
@@ -14,12 +14,12 @@
 // Callbacks passed in must be stable for that to hold — see app/index.tsx.
 import * as Clipboard from 'expo-clipboard';
 import { type ComponentProps, memo, useEffect, useMemo, useRef, useState } from 'react';
-import { Image, Platform, StyleSheet, Text, View } from 'react-native';
+import { Image, StyleSheet, Text, View } from 'react-native';
 import Markdown from 'react-native-markdown-display';
 
 import { Ionicons } from '@expo/vector-icons';
 
-import { parseDecision } from '@/src/agent/grammar';
+import type { ToolName } from '@/src/engine/tools';
 import { Touchable, useTheme, useThemedStyles, type Colors } from '@/src/theme';
 
 import { ChatOrb, CHIP_ORB } from './ChatOrb';
@@ -27,31 +27,32 @@ import type { ToolStatus } from './rows';
 import { splitThinking } from './thinking';
 import { formatClock, replyMeta } from './timing';
 
-// Per-tool glyph (bundled Ionicons — no download). Keyed by the tool name the
-// agent loop reports, so "Read calendar" shows a calendar, "Set alarm" a clock,
-// and so on. Anything unmapped falls back to a generic tool icon.
+// Per-tool glyph (bundled Ionicons — no download), so "Read calendar" shows a calendar, "Set alarm" a clock,
+// and so on.
 type IoniconName = ComponentProps<typeof Ionicons>['name'];
-const TOOL_ICONS: Record<string, IoniconName> = {
-  create_calendar_event: 'calendar-outline',
-  list_calendar_events: 'calendar-outline',
-  schedule_reminder: 'notifications-outline',
+const TOOL_ICONS: Record<ToolName, IoniconName> = {
+  create_event: 'calendar-outline',
+  list_events: 'calendar-outline',
+  set_reminder: 'notifications-outline',
   set_alarm: 'alarm-outline',
-  search_contacts: 'people-outline',
-  dial_number: 'call-outline',
-  compose_sms: 'chatbubble-ellipses-outline',
-  compose_email: 'mail-outline',
+  find_contact: 'people-outline',
+  call: 'call-outline',
+  send_sms: 'chatbubble-ellipses-outline',
+  send_email: 'mail-outline',
   open_maps: 'map-outline',
   open_url: 'open-outline',
   web_search: 'search-outline',
-  web_fetch: 'globe-outline',
+  read_page: 'globe-outline',
   get_battery: 'battery-half-outline',
   read_clipboard: 'clipboard-outline',
-  write_clipboard: 'clipboard-outline',
+  copy_text: 'clipboard-outline',
   set_brightness: 'sunny-outline',
-  toggle_torch: 'flashlight-outline',
+  set_torch: 'flashlight-outline',
   get_location: 'location-outline',
-  search_phone_media: 'images-outline',
+  find_media: 'images-outline',
 };
+// Saved chats can hold tools that no longer exist.
+const toolIcon = (name: string): IoniconName => TOOL_ICONS[name as ToolName] ?? 'construct-outline';
 
 /**
  * Tool activity, as one muted line: glyph + label.
@@ -87,7 +88,7 @@ export const ToolChip = memo(function ToolChip({
         ) : (
           <Ionicons
             name={
-              failed ? 'alert-circle-outline' : denied ? 'remove-circle-outline' : (TOOL_ICONS[name] ?? 'construct-outline')
+              failed ? 'alert-circle-outline' : denied ? 'remove-circle-outline' : toolIcon(name)
             }
             size={15}
             color={failed ? colors.danger : colors.textFaint}
@@ -122,7 +123,7 @@ export const ConfirmCard = memo(function ConfirmCard({
   return (
     <View style={styles.confirmCard}>
       <View style={styles.confirmHead}>
-        <Ionicons name={TOOL_ICONS[name] ?? 'construct-outline'} size={18} color={colors.primary} />
+        <Ionicons name={toolIcon(name)} size={18} color={colors.primary} />
         <Text style={styles.confirmLabel}>{label}</Text>
       </View>
       <View style={styles.confirmActions}>
@@ -141,54 +142,6 @@ export const ConfirmCard = memo(function ConfirmCard({
           <Text style={styles.confirmAllowText}>Allow</Text>
         </Touchable>
       </View>
-    </View>
-  );
-});
-
-// A single grammar-constrained planning decision, collapsed by default. This is
-// the agent's reasoning made literal: the model's choice between calling a tool
-// and answering is exactly one JSON object, so showing it is more honest (and
-// far shorter) than free-text chain-of-thought.
-export const PlanRow = memo(function PlanRow({
-  step,
-  text,
-  forced,
-}: {
-  step: number;
-  text: string;
-  forced?: boolean;
-}) {
-  const { colors } = useTheme();
-  const styles = useThemedStyles(createStyles);
-  const [open, setOpen] = useState(false);
-  // Summarize the decision so the collapsed row is still informative.
-  const decision = parseDecision(text);
-  const summary =
-    decision.kind === 'tool'
-      ? `call ${decision.name}`
-      : decision.malformed
-        ? 'unreadable decision'
-        : 'answer directly';
-  return (
-    <View style={styles.planWrap}>
-      <Touchable
-        style={styles.planRow}
-        onPress={() => setOpen((v) => !v)}
-        hitSlop={6}
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        accessibilityLabel={`Planning step ${step + 1}: ${summary}`}>
-        <Ionicons
-          name={open ? 'chevron-down' : 'chevron-forward'}
-          size={12}
-          color={colors.textFaint}
-        />
-        <Text style={styles.planText}>
-          {forced ? 'Retry · ' : `Step ${step + 1} · `}
-          {summary}
-        </Text>
-      </Touchable>
-      {open ? <Text style={styles.planJson}>{text}</Text> : null}
     </View>
   );
 });
@@ -481,21 +434,6 @@ const createStyles = (colors: Colors) =>
     confirmDenyText: { color: colors.textSecondary, fontSize: 13.5, fontWeight: '600' },
     confirmAllow: { backgroundColor: colors.primary },
     confirmAllowText: { color: colors.onPrimary, fontSize: 13.5, fontWeight: '600' },
-
-    // Planning steps sit visually *below* every other row — no surface, faint
-    // text — because they are machinery the user opted into seeing, not part
-    // of the conversation.
-    planWrap: { alignSelf: 'flex-start', maxWidth: '90%', marginTop: 4, paddingLeft: 2 },
-    planRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-    planText: { color: colors.textFaint, fontSize: 11.5, fontWeight: '600' },
-    planJson: {
-      color: colors.textFaint,
-      fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-      fontSize: 11,
-      lineHeight: 16,
-      marginTop: 4,
-      marginLeft: 17,
-    },
   });
 
 // Markdown theme for assistant answers. Neutral throughout: inline code and

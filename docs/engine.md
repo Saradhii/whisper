@@ -1,0 +1,93 @@
+# The engine
+
+How a message becomes an answer, why it is fast, and how to check that it still
+is. The previous engine (llama.cpp, a planning pass and an answering pass) was
+removed in version 2.0; its notes are in [archive/](archive/).
+
+## One pass
+
+The model reads a message once and either starts talking or writes a tool call.
+
+```
+message ─▶ model ─┬─▶ words ─────────────────────────────▶ done
+                  └─▶ tool call ─▶ run it ─┬─ an action ─▶ done, said by the app
+                                           └─ a lookup ──▶ model reads it ─▶ words
+```
+
+- **Actions answer for themselves.** "Alarm set for 7:00 am tomorrow" comes from
+  the code that set it. Nobody waits for a model to paraphrase a success, and it
+  cannot claim something that did not happen.
+- **Lookups go back to the model**, because someone has to read the web page.
+- **Code decides what code can decide.** The model passes on the user's words
+  ("tomorrow morning at 7", "mom"); `when.ts` and `contacts.ts` turn them into a
+  date and a person. A time or an address nobody mentioned is never used: the
+  app asks for it.
+- Alarms, reminders and calendar entries ask first: a card in the chat, a spoken
+  yes or no in live voice mode.
+
+## Nothing is read twice
+
+The model's state only ever grows. Everything that can happen while nobody is
+waiting does:
+
+| when | what |
+|---|---|
+| the model loads | the instructions and the tool list are read, once |
+| a chat is opened | that state is copied and the stored messages are added |
+| a reply ends | the text between two turns is added |
+| **a message is sent** | **only the message itself** |
+
+So the time to the first word does not depend on how many tools there are or
+how long the instructions are. It is why there is no tool router, no shortcut
+for small talk and no snapshot on disk any more.
+
+## Files
+
+| | |
+|---|---|
+| `modules/whisper-engine/android/…/core/TextEngine.kt` | the native side: one model, one growing text. Knows nothing about prompts or tools |
+| `modules/whisper-engine/host/` | the same file, run on a computer |
+| `src/engine/format.ts` | how Gemma 4 writes turns and tool calls |
+| `src/engine/assistant.ts` | the loop above |
+| `src/engine/tools.ts` | the tools: what the model is told, what is checked, what is said |
+| `src/engine/device.ts` | the tools: what they do on the phone |
+| `src/engine/runtime.ts` | the one assistant of the app, and when it is in memory |
+| `src/engine/trace.ts` | what the last turns cost (Settings, Activity & speed) |
+
+To add a tool: an entry in `TOOLS` (`tools.ts`), a function in `device.ts`, a
+request in `testing/scenarios.ts`.
+
+## The runtime
+
+[LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM) with Gemma 4 E2B. The
+GPU is used when there is one that works, with a draft model for speed;
+otherwise four CPU threads. If starting on the GPU takes the app down twice, the
+CPU is used from then on. The first load on a phone prepares the model for its
+processor and is slow; the result is cached.
+
+The window is 4096 tokens on purpose. On a CPU, 8192 made every message 40 to 60 %
+slower and took 500 MB more. When a chat outgrows it, the latest messages are
+kept.
+
+## Checking it
+
+```sh
+npm run check        # types, lint, unit tests: the loop against a scripted model
+npm run engine:host  # build the desktop host (JDK 21 for Gradle)
+WHISPER_MODEL=/path/gemma-4-E2B-it.litertlm JAVA_HOME=/path/jdk-25 npm run test:model
+```
+
+`test:model` runs the shipping TypeScript and the shipping native code against
+the shipping model, with a pretend phone behind the tools. It checks what was
+done and prints every reply. **Read the replies.**
+
+Every pull request also installs the app on an emulator and uses it
+(`.github/smoke`): downloads the model, chats, sets an alarm, relaunches. The
+screenshots are in the `smoke-results` artifact.
+
+On a real phone, Settings, Activity & speed shows the time to the first word and
+the tokens per second of each turn. The same lines are in the system log:
+
+```sh
+adb logcat -s ReactNativeJS | grep '\[engine\]'
+```

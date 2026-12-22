@@ -4,7 +4,7 @@ import Constants from 'expo-constants';
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useEffect, useSyncExternalStore } from 'react';
-import { Platform, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import * as Settings from '@/src/settings/store';
@@ -25,7 +25,7 @@ const TEMPS = [
 const LENGTHS = [
   { label: 'Short', value: 512 },
   { label: 'Normal', value: 1024 },
-  { label: 'Long', value: 2048 },
+  { label: 'Long', value: Settings.MAX_REPLY },
 ];
 
 export default function SettingsScreen() {
@@ -128,93 +128,14 @@ export default function SettingsScreen() {
           maxLength={600}
         />
 
-        <Text style={styles.sectionTitle}>Developer</Text>
-        <Text style={styles.hint}>
-          For debugging tool use. The trace stays in memory and is never written to disk.
-          Trajectory recording is the exception — it writes to a file on this phone, and it
-          says so.
-        </Text>
-        {Platform.OS === 'android' ? (
-          <Touchable
-            style={styles.toggleRow}
-            onPress={() => Settings.set({ gpuAccel: !s.gpuAccel })}
-            accessibilityRole="switch"
-            accessibilityState={{ checked: s.gpuAccel }}
-            accessibilityLabel="GPU acceleration">
-            <View style={styles.toggleLabels}>
-              <Text style={styles.toggleTitle}>GPU acceleration (experimental)</Text>
-              <Text style={styles.toggleHint}>
-                Uses more memory and loads slower; applies after the model reloads
-              </Text>
-            </View>
-            <Switch
-              value={s.gpuAccel}
-              onValueChange={(v) => Settings.set({ gpuAccel: v })}
-              trackColor={{ true: colors.primary, false: colors.border }}
-              thumbColor={colors.switchThumb}
-            />
-          </Touchable>
-        ) : null}
-        <Touchable
-          style={styles.toggleRow}
-          onPress={() => Settings.set({ showPlanSteps: !s.showPlanSteps })}
-          accessibilityRole="switch"
-          accessibilityState={{ checked: s.showPlanSteps }}
-          accessibilityLabel="Show planning steps in chat">
-          <View style={styles.toggleLabels}>
-            <Text style={styles.toggleTitle}>Show planning steps</Text>
-            <Text style={styles.toggleHint}>Each tool decision, inline in the chat</Text>
-          </View>
-          <Switch
-            value={s.showPlanSteps}
-            onValueChange={(v) => Settings.set({ showPlanSteps: v })}
-            trackColor={{ true: colors.primary, false: colors.border }}
-            thumbColor={colors.switchThumb}
-          />
-        </Touchable>
-        <Touchable
-          style={styles.toggleRow}
-          onPress={() => Settings.set({ devTrace: !s.devTrace })}
-          accessibilityRole="switch"
-          accessibilityState={{ checked: s.devTrace }}
-          accessibilityLabel="Record agent trace">
-          <View style={styles.toggleLabels}>
-            <Text style={styles.toggleTitle}>Record agent trace</Text>
-            <Text style={styles.toggleHint}>Decisions, tool results, and timings</Text>
-          </View>
-          <Switch
-            value={s.devTrace}
-            onValueChange={(v) => Settings.set({ devTrace: v })}
-            trackColor={{ true: colors.primary, false: colors.border }}
-            thumbColor={colors.switchThumb}
-          />
-        </Touchable>
-        <Touchable
-          style={styles.toggleRow}
-          onPress={() => Settings.set({ evalRecord: !s.evalRecord })}
-          accessibilityRole="switch"
-          accessibilityState={{ checked: s.evalRecord }}
-          accessibilityLabel="Record trajectories for evaluation">
-          <View style={styles.toggleLabels}>
-            <Text style={styles.toggleTitle}>Record trajectories</Text>
-            <Text style={styles.toggleHint}>
-              Writes each turn — your words included — to a file on this phone
-            </Text>
-          </View>
-          <Switch
-            value={s.evalRecord}
-            onValueChange={(v) => Settings.set({ evalRecord: v })}
-            trackColor={{ true: colors.primary, false: colors.border }}
-            thumbColor={colors.switchThumb}
-          />
-        </Touchable>
+        <Text style={styles.sectionTitle}>Under the hood</Text>
         <Touchable
           style={styles.linkRow}
-          onPress={() => router.push('/agent-trace')}
+          onPress={() => router.push('/activity')}
           accessibilityRole="button"
-          accessibilityLabel="View agent trace">
+          accessibilityLabel="Activity and speed">
           <Ionicons name="pulse-outline" size={20} color={colors.icon} />
-          <Text style={styles.linkText}>Agent trace</Text>
+          <Text style={styles.linkText}>Activity & speed</Text>
           <Ionicons name="chevron-forward" size={16} color={colors.textFaint} />
         </Touchable>
 
@@ -266,18 +187,6 @@ const createStyles = (colors: Colors) =>
       marginBottom: 6,
     },
     linkText: { color: colors.text, fontSize: 15, fontWeight: '600', flex: 1 },
-    toggleRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 12,
-      backgroundColor: colors.surface,
-      borderRadius: 12,
-      paddingHorizontal: 14,
-      paddingVertical: 10,
-    },
-    toggleLabels: { flex: 1, gap: 1 },
-    toggleTitle: { color: colors.text, fontSize: 14.5, fontWeight: '600' },
-    toggleHint: { color: colors.textFaint, fontSize: 11.5 },
     sectionTitle: { color: colors.text, fontSize: 14, fontWeight: '700', marginTop: 14 },
     hint: { color: colors.textSecondary, fontSize: 12.5, lineHeight: 18 },
     chipRow: { flexDirection: 'row', gap: 8 },

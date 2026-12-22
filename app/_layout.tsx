@@ -3,16 +3,12 @@ import * as Notifications from 'expo-notifications';
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { Component, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Component, useEffect, useState, type ReactNode } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import * as Recorder from '@/src/agent/eval/recorder';
-import * as RecorderStore from '@/src/agent/eval/recorderStore';
-import * as Trace from '@/src/agent/trace';
-import { installEngineLifecycle } from '@/src/engines/lifecycle';
-import * as ModelManager from '@/src/models/ModelManager';
+import { installLifecycle } from '@/src/engine/runtime';
 import * as Settings from '@/src/settings/store';
 import AnimatedSplash from '@/src/splash/AnimatedSplash';
 import { ThemeProvider, Touchable, useTheme, useThemedStyles, type Colors } from '@/src/theme';
@@ -98,10 +94,8 @@ export default function RootLayout() {
     if (fontsLoaded) SplashScreen.hideAsync().catch(() => {});
   }, [fontsLoaded]);
 
-  // Free the model's native memory when the app backgrounds (and restore it on
-  // return) so the multi-GB footprint doesn't get the process killed.
   useEffect(() => {
-    installEngineLifecycle();
+    installLifecycle();
   }, []);
 
   // Loaded at the root, not per screen: the chosen appearance has to be known
@@ -109,33 +103,6 @@ export default function RootLayout() {
   useEffect(() => {
     void Settings.init();
   }, []);
-
-  // Agent tracing is cross-cutting config, so it's wired at the composition
-  // root rather than inside either store — that keeps trace.ts a pure module
-  // (no Expo imports) and therefore unit-testable in Node.
-  useSyncExternalStore(Settings.subscribe, Settings.getVersion);
-  const devTrace = Settings.get().devTrace;
-  useEffect(() => {
-    Trace.setEnabled(devTrace);
-  }, [devTrace]);
-
-  // Trajectory recording, same reasoning and same place — but the file binding
-  // is only attached once the user has opted in, so a phone that never turns
-  // this on never creates the directory, let alone a file.
-  const evalRecord = Settings.get().evalRecord;
-  useEffect(() => {
-    Recorder.setEnabled(evalRecord);
-    if (evalRecord) void RecorderStore.init();
-  }, [evalRecord]);
-
-  // Which model produced the completions has to be stamped on the recording or
-  // a mixed-model corpus scores as one model. Injected rather than imported by
-  // the recorder, which keeps that module free of Expo and testable in Node.
-  useSyncExternalStore(ModelManager.subscribe, ModelManager.getVersion);
-  const activeModelId = ModelManager.getActive()?.id ?? '';
-  useEffect(() => {
-    Recorder.setModelId(activeModelId);
-  }, [activeModelId]);
 
   return (
     <SafeAreaProvider>

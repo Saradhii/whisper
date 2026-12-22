@@ -19,22 +19,12 @@ export type StoredTool = {
   status: 'done' | 'denied' | 'error';
 };
 
-/** A grammar-constrained planning decision, kept so reopening a conversation
- *  still shows how the agent decided (rendered only when the user has plan
- *  steps switched on). */
-export type StoredPlan = {
-  step: number;
-  text: string;
-  forced?: boolean;
-};
-
 export type StoredMessage = {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   image?: string;
   tool?: StoredTool;
-  plan?: StoredPlan;
   error?: boolean;
   /** When a user message was sent (epoch ms). Absent on chats saved before
    *  timestamps existed. */
@@ -62,13 +52,6 @@ const StoredMessageSchema: z.ZodType<StoredMessage> = z.object({
       status: z.enum(['done', 'denied', 'error']),
     })
     .optional(),
-  plan: z
-    .object({
-      step: z.number(),
-      text: z.string(),
-      forced: z.boolean().optional(),
-    })
-    .optional(),
   error: z.boolean().optional(),
   // Timestamps are decoration: a malformed one is dropped rather than taking
   // the whole message down with it.
@@ -92,6 +75,8 @@ const ConversationFileSchema = z.object({
       // The parsed value, not the raw one, so a field the schema repaired
       // (a bad timestamp caught to undefined) does not reach the UI as-is.
       list.flatMap((m) => {
+        // Older versions also saved the model's planning steps; nothing draws them now.
+        if (m && typeof m === 'object' && 'plan' in m) return [];
         const r = StoredMessageSchema.safeParse(m);
         return r.success ? [r.data] : [];
       }),

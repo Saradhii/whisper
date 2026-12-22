@@ -13,7 +13,7 @@ APP=com.whisper.app
 # workflow files.
 adb emu kill || true
 for _ in $(seq 1 30); do adb devices | grep -q emulator || break; sleep 2; done
-"$ANDROID_HOME/emulator/emulator" -avd test -no-window -gpu guest -memory 6144 \
+"$ANDROID_HOME/emulator/emulator" -avd test -no-window -gpu guest -memory 8192 \
   -no-snapshot -no-boot-anim -camera-back none -camera-front none \
   > "$OUT/emulator.txt" 2>&1 &
 adb wait-for-device
@@ -35,7 +35,9 @@ adb shell input keyevent 82 || true
 
 adb install -r whisper-smoke-x86_64.apk
 adb shell pm grant "$APP" android.permission.RECORD_AUDIO
-adb shell pm grant "$APP" android.permission.POST_NOTIFICATIONS || true
+for p in POST_NOTIFICATIONS READ_CALENDAR WRITE_CALENDAR; do
+  adb shell pm grant "$APP" "android.permission.$p" || true
+done
 # On the second run (2026-12-03) Android relaunched the activity ~15 s after
 # the first launch, while the install's package broadcasts were still being
 # delivered on a just-booted emulator. Let them land first.
@@ -50,24 +52,11 @@ adb logcat -v time > "$OUT/logcat.txt" 2>&1 &
 shot() { adb exec-out screencap -p > "$OUT/$1.png" 2>/dev/null || true; }
 
 status=0
-# A build with the model inside the APK (plugins/withBundledModel.js) has no
-# download to drive: the app copies the model out on first launch, and
-# chat.yaml's wait for the composer covers that copy, the model load and the
-# one-time prefix prefill.
-bundled=0
-# Not `grep -q`: it exits at the first match, unzip dies of SIGPIPE, and under
-# pipefail the pipeline then counts as FAILED (run 47339797224 took the
-# download path on a bundled APK for exactly this).
-if unzip -l whisper-smoke-x86_64.apk 2>/dev/null | grep 'assets/models/.*\.gguf' >/dev/null; then bundled=1; fi
-if [ "$bundled" = 1 ]; then
-  dl_result="none needed (model bundled in the APK)"; dl_secs=0
-  echo "download result: $dl_result" | tee "$OUT/download.txt"
-else
 maestro test .github/smoke/download.yaml --test-output-dir "$OUT/download" || status=$?
 
 # Wait for the model file, logging its size every 30 s. Fails fast if no
 # bytes arrive for 5 minutes, instead of waiting out the whole budget.
-MODEL=/data/data/$APP/files/models/llama-3.2-3b-q4km.gguf
+MODEL=/data/data/$APP/files/models/gemma-4-e2b.litertlm
 # Prints nothing for a missing file. Never fails: under set -e -o pipefail a
 # failing `part=$(size_of ...)` would end the script (third run, 2026-12-03).
 size_of() { adb shell "stat -c %s $1 2>/dev/null" 2>/dev/null | tr -d '\r' || true; }
@@ -80,53 +69,35 @@ while [ "$status" -eq 0 ]; do
   if [ "$part" != "$last" ]; then last=$part; last_change=$now; fi
   if [ $((now - last_change)) -ge 300 ]; then dl_result=stalled; break; fi
   if [ $((now - dl_start)) -ge 2400 ]; then break; fi
-  [ $(( (now - dl_start) % 300 )) -lt 30 ] && shot "download-$((now - dl_start))s"
   sleep 30
 done
 dl_secs=$(( $(date +%s) - dl_start ))
 echo "download result: $dl_result after ${dl_secs}s" | tee -a "$OUT/download.txt"
-adb shell "ls -la /data/data/$APP/files/models/ /data/data/$APP/files/" > "$OUT/files.txt" 2>&1 || true
 shot after-download
 if [ "$status" -eq 0 ] && [ "$dl_result" != done ]; then status=1; fi
-# Let the app persist "installed" and make the model active.
-[ "$status" -eq 0 ] && sleep 15
-fi
+# Let the app make the model active.
+[ "$status" -eq 0 ] && sleep 5
 
 if [ "$status" -eq 0 ]; then
-  # Every output line stamped with the wall clock, for the reply timings.
-  maestro test .github/smoke/chat.yaml --test-output-dir "$OUT/chat" 2>&1 |
-    while IFS= read -r line; do printf '%s %s\n' "$(date +%s.%N)" "$line"; done |
-    tee "$OUT/chat-steps.txt" || status=$?
+  maestro test .github/smoke/chat.yaml --test-output-dir "$OUT/chat" 2>&1 | tee "$OUT/chat-steps.txt" || status=$?
 fi
-
-# The reply's timing line ("1:04 PM · 12s · first word 3.1s"), for the summary.
-adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
-adb pull /sdcard/ui.xml "$OUT/chat-ui.xml" >/dev/null 2>&1 || true
-timing=$(grep -o 'text="[^"]*first word[^"]*"' "$OUT/chat-ui.xml" 2>/dev/null | sed 's/^text=//' | paste -sd ';' - || true)
-# Send -> reply complete, measured identically on every app version. The clock
-# starts when the text is in (the send tap follows at once; the tap's own
-# COMPLETED line waits for the screen to settle and would start it late) and
-# stops when "Stop generating" is gone.
-replies=$(awk '/Input text/ && /COMPLETED/ {t0=$1}
-  /"Stop generating" is not visible/ && /COMPLETED/ && t0 {printf "%s%.1fs", sep, $1-t0; sep="; "; t0=0}' \
-  "$OUT/chat-steps.txt" 2>/dev/null || true)
-echo "send -> reply complete: ${replies:-not measured}" | tee "$OUT/replies.txt"
-# Launch -> composer usable. The first includes the one-time prefix prefill
-# (minus whatever ran during the 15 s pause above); the second is a cold
-# relaunch, which should only read the checkpoint back.
-readies=$(awk '/Launch app/ && /COMPLETED/ {t0=$1}
-  /"Ask anything…" is visible/ && /COMPLETED/ && t0 {printf "%s%.1fs", sep, $1-t0; sep="; "; t0=0}' \
-  "$OUT/chat-steps.txt" 2>/dev/null || true)
-echo "launch -> ready: ${readies:-not measured}" | tee -a "$OUT/replies.txt"
-{
-  echo "### Emulator smoke test"
-  echo "- Model download: ${dl_result:-not reached} after ${dl_secs:-?}s"
-  echo "- Send -> reply complete, \"Hi\", \"What up\", then battery after a cold relaunch (x86_64 emulator, NOT a phone measurement): ${replies:-not measured}"
-  echo "- Launch -> ready (first load incl. one-time prefill; then cold relaunch): ${readies:-not measured}"
-  echo "- The app's own timing lines, if this build has them: ${timing:-none}"
-} >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-
+shot after-chat
 if [ "$status" -eq 0 ]; then
   maestro test .github/smoke/live.yaml --test-output-dir "$OUT/live" || status=$?
 fi
+
+adb shell "ls -la /data/data/$APP/files/models/ /data/data/$APP/cache/engine/" > "$OUT/files.txt" 2>&1 || true
+adb shell dumpsys meminfo "$APP" > "$OUT/meminfo.txt" 2>&1 || true
+# The app logs what every load and turn cost (src/engine/trace.ts).
+grep -a -o '\[engine\].*' "$OUT/logcat.txt" | sed "s/'$//" > "$OUT/engine.txt" || true
+cat "$OUT/engine.txt"
+{
+  echo "### Emulator smoke test"
+  echo "- Model download: ${dl_result:-not reached} after ${dl_secs:-?}s"
+  echo "- Result: $([ "$status" -eq 0 ] && echo passed || echo "failed ($status)")"
+  echo "- Loads and turns, in order (x86_64 emulator on a CI machine, NOT a phone):"
+  echo '```'
+  cat "$OUT/engine.txt"
+  echo '```'
+} >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 exit "$status"

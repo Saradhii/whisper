@@ -1,6 +1,6 @@
 // Local Expo config plugin: build an arm64-v8a-only APK. Every modern Android
 // phone is arm64-v8a; dropping armeabi-v7a / x86 / x86_64 roughly halves the
-// APK (which carries native libs for llama.cpp, whisper.cpp, sherpa-onnx, etc.).
+// APK (which carries native libs for LiteRT-LM, whisper.cpp, sherpa-onnx, etc.).
 // Applied during prebuild so it survives `expo prebuild --clean`.
 const { withAppBuildGradle, withGradleProperties } = require('@expo/config-plugins');
 

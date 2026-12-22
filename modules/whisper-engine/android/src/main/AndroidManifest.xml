@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <!-- The phone's own GPU driver. Android hides vendor libraries from apps
+         that do not name them; "not required" keeps phones without them (and
+         the emulator) installable, where the engine runs on the CPU. -->
+    <uses-native-library android:name="libvndksupport.so" android:required="false" />
+    <uses-native-library android:name="libOpenCL.so" android:required="false" />
+  </application>
+</manifest>

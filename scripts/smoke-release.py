@@ -134,7 +134,7 @@ def main():
     # as broken.
     #
     # And `am start -n .MainActivity` is not deterministic either: the app
-    # restores its previous route, so a run that follows one ending on the trace
+    # restores its previous route, so a run that follows one ending on the activity
     # screen never sees the composer and fails checks about the app on a detail
     # of the previous run. `whisper://` lands on the chat root every time, which
     # is what makes this script idempotent.
@@ -152,7 +152,7 @@ def main():
     # The model can take a while; the chat shell should render well before it.
     xml = dump()
     check("chat screen rendered", "Ask anything" in xml)
-    check("header shows a model", bool(re.search(r'text="[^"]*(offline|tools)[^"]*"', xml)))
+    check("header shows a model", bool(re.search(r'text="[^"]*(on this phone|getting the model ready)[^"]*"', xml)))
 
     say("one full turn (this needs a downloaded model; may take minutes)")
     xml = goto_chat()
@@ -195,7 +195,7 @@ def main():
             time.sleep(4)
             mx = dump()
             # A stripped catalog renders an empty list, not a crash.
-            models_ok = "Qwen" in mx or "Gemma" in mx
+            models_ok = "Gemma" in mx
             check("Models screen lists the catalog", models_ok)
             back()
         else:
@@ -204,14 +204,14 @@ def main():
     else:
         check("drawer menu found", False)
 
-    # LAST, deliberately: the trace screen is reached by deep link and has no
+    # LAST, deliberately: the activity screen is reached by deep link and has no
     # back-stack to the chat — one BACK goes nowhere and two leave the app. Any
     # check needing the composer must therefore run BEFORE this one.
-    say("opening Settings and the trace screen")
-    sh("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", "whisper://agent-trace", PKG)
+    say("opening the activity screen")
+    sh("shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", "whisper://activity", PKG)
     time.sleep(4)
     tx = dump()
-    check("Agent trace screen opens", "Agent trace" in tx or "Trajectory" in tx)
+    check("Activity screen opens", "Activity" in tx)
 
     say("scanning logcat")
     # Filter to OUR process. Scanning the whole buffer flags unrelated system
