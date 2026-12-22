@@ -38,6 +38,8 @@ one when the model is ready.
   lost. Only one that was started with "Use mobile data" uses that.
 - **Hugging Face names the SHA-256** of a file on the way to it
   (`X-Linked-ETag`). The file only gets its final name when it matches.
+- **The notification changes every five seconds**, not every second. Android puts
+  new buttons on it each time, and a tap that is under way is lost.
 - **Android 14 only starts such a job while the app is on screen.** That is why
   Resume on the notification opens the app.
 

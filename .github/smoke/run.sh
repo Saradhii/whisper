@@ -50,8 +50,8 @@ boot() { # name of the virtual device, MB of memory
   adb logcat -c
   adb logcat -v time > "$OUT/logcat-$1.txt" 2>&1 &
   # Slow enough to look at a download from all sides; background.sh lifts it.
-  # (With 5000000 the emulator still let 12 MB/s through.)
-  adb shell settings put global ingress_rate_limit_in_bytes_per_second 1500000
+  # (The emulator lets several times as much through as it says here.)
+  adb shell settings put global ingress_rate_limit_in_bytes_per_second 1000000
 }
 boot test 8192
 

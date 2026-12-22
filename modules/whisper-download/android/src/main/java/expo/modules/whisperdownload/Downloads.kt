@@ -162,6 +162,9 @@ class Downloads private constructor(private val app: Context) {
     }
     /** Time and bytes of the last seconds, for the speed. */
     private val samples = ArrayDeque<LongArray>()
+    /** What the notification shows, and since when. */
+    private var shown: News? = null
+    private var shownAt = 0L
 
     fun work() {
       val news = Thread({
@@ -202,10 +205,19 @@ class Downloads private constructor(private val app: Context) {
 
     private fun report() = synchronized(this@Downloads) {
       if (sessions[item.id] !== this) return@synchronized
-      val bytes = fetcher.bytes
-      samples.addLast(longArrayOf(System.nanoTime() / 1_000_000, bytes))
+      val now = System.nanoTime() / 1_000_000
+      samples.addLast(longArrayOf(now, fetcher.bytes))
       while (samples.size > SPEED_OVER) samples.removeFirst()
-      tell(news(), notify = true, working = true)
+      val news = news()
+      // Android puts new buttons on a notification with every update, and a tap
+      // that is under way at that moment is lost. So not every second.
+      val changed = shown?.let { it.state != news.state || (it.speed == 0L) != (news.speed == 0L) } ?: true
+      val due = changed || now - shownAt >= NOTE_EVERY_MS
+      if (due) {
+        shown = news
+        shownAt = now
+      }
+      tell(news, notify = due, working = true)
     }
 
     fun news(): News {
@@ -330,6 +342,7 @@ class Downloads private constructor(private val app: Context) {
     val USES_JOBS = Build.VERSION.SDK_INT >= 34
     private val MAGIC = "LITERTLM".toByteArray()
     private const val REPORT_EVERY_MS = 1000L
+    private const val NOTE_EVERY_MS = 5000L
     private const val SPEED_OVER = 10
     private const val SILENCE_MS = 5000L
     private const val CHUNK = 1L shl 20

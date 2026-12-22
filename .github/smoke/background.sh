@@ -91,7 +91,8 @@ if grows 60 10; then log "note  it went on without the app being opened"; else l
 adb shell monkey -p "$APP" -c android.intent.category.LAUNCHER 1 > /dev/null 2>&1
 sleep 10
 shot 5-opened-again
-check "it goes on once the app is open" grows 30 10
+more() { there || grows "$@"; } # it may have finished by now
+check "it goes on once the app is open" more 30 10
 
 log "-- finishing off screen"
 adb shell input keyevent HOME
