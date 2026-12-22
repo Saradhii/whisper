@@ -218,7 +218,9 @@ export default function Composer({
               style={styles.input}
               value={value}
               onChangeText={onChangeText}
-              placeholder={transcribing ? 'Transcribing…' : ready ? 'Ask anything…' : 'Loading…'}
+              placeholder={
+                transcribing ? 'Transcribing…' : ready ? 'Ask anything…' : modelName ? 'Loading…' : 'Choose a model to start'
+              }
               placeholderTextColor={colors.textFaint}
               editable={ready && !busy}
               multiline

@@ -36,6 +36,7 @@ import {
   UserBubble,
 } from '@/src/chat/MessageRows';
 import type { ThinkingPhase } from '@/src/chat/orbPhase';
+import { follows, type Scroll } from '@/src/chat/follow';
 import type { Hooks } from '@/src/engine/assistant';
 import * as Engine from '@/src/engine/runtime';
 import { Touchable, useTheme, useThemedStyles, type Colors } from '@/src/theme';
@@ -88,6 +89,9 @@ export default function Chat() {
   const styles = useThemedStyles(createStyles);
   const insets = useSafeAreaInsets();
   const listRef = useRef<FlatList<UiMessage>>(null);
+  /** Keep the newest message in view? Not while the user reads further up. */
+  const followRef = useRef(true);
+  const scrollRef = useRef<Scroll | null>(null);
   useSyncExternalStore(ModelManager.subscribe, ModelManager.getVersion);
   useSyncExternalStore(TtsStore.subscribe, TtsStore.getVersion);
   useSyncExternalStore(ChatStore.subscribe, ChatStore.getVersion);
@@ -190,7 +194,11 @@ export default function Chat() {
   useEffect(() => {
     const justSaved = convId !== null && convId === savedHere.current;
     savedHere.current = null; // coming back to it later is a switch like any other
-    if (!justSaved) Engine.openStoredChat();
+    if (justSaved) return;
+    Engine.openStoredChat();
+    followRef.current = true; // a chat opens at its end
+    scrollRef.current = null;
+    listRef.current?.scrollToEnd({ animated: false });
   }, [convId]);
 
   // Keep the screen on while a reply is being written.
@@ -351,6 +359,7 @@ export default function Chat() {
     // clear `busy` out from under the turn that replaced it.
     const stale = () => turn !== turnRef.current;
     setBusy(true);
+    followAgain();
     setThinking({ kind: ready ? 'thinking' : 'loading' });
     setTurnStartedAt(startedAt);
     firstTokenAtRef.current = null;
@@ -461,9 +470,6 @@ export default function Chat() {
     setTurnStartedAt(null);
   };
 
-  // Only follow the stream when the user is already at the bottom — otherwise
-  // they're reading history and auto-scroll would rip the view away from them.
-  const atBottomRef = useRef(true);
   const [showJump, setShowJump] = useState(false);
   const onListScroll = (e: {
     nativeEvent: {
@@ -473,14 +479,20 @@ export default function Chat() {
     };
   }) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-    const distance = contentSize.height - contentOffset.y - layoutMeasurement.height;
-    const atBottom = distance < 80;
-    atBottomRef.current = atBottom;
-    setShowJump((prev) => (prev === !atBottom ? prev : !atBottom));
+    const now = { y: contentOffset.y, content: contentSize.height, view: layoutMeasurement.height };
+    followRef.current = follows(followRef.current, scrollRef.current, now);
+    scrollRef.current = now;
+    setShowJump(!followRef.current);
+  };
+  const toEnd = () => {
+    if (followRef.current) listRef.current?.scrollToEnd({ animated: false });
+  };
+  const followAgain = () => {
+    followRef.current = true;
+    setShowJump(false);
   };
   const jumpToEnd = () => {
-    atBottomRef.current = true;
-    setShowJump(false);
+    followAgain();
     listRef.current?.scrollToEnd({ animated: true });
   };
 
@@ -623,9 +635,9 @@ export default function Chat() {
           windowSize={11}
           // Non-animated: streaming appends land many times a second, and
           // animated scrolls stack up and fight each other into visible jank.
-          onContentSizeChange={() => {
-            if (atBottomRef.current) listRef.current?.scrollToEnd({ animated: false });
-          }}
+          onContentSizeChange={toEnd}
+          // The keyboard makes the list smaller: keep its end in view.
+          onLayout={toEnd}
           onScroll={onListScroll}
           scrollEventThrottle={100}
           renderItem={({ item }) =>
@@ -803,7 +815,7 @@ const createStyles = (colors: Colors) =>
     // The live counter while a reply streams, where its meta line will land.
     streamElapsed: { marginTop: 6, marginLeft: 2 },
     emptyWrap: { alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingTop: 48 },
-    onboardRows: { gap: 16, marginVertical: 10, paddingHorizontal: 8 },
+    onboardRows: { alignSelf: 'stretch', gap: 16, marginVertical: 10, paddingHorizontal: 8 },
     onboardRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
     onboardText: { color: colors.textSecondary, fontSize: 13.5, lineHeight: 20, flex: 1 },
     emptyTitle: { color: colors.text, fontSize: 17, fontWeight: '700' },

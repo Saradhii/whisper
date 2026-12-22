@@ -15,6 +15,7 @@ appId: com.whisper.app
     visible: "Choose a model"
     timeout: 120000
 - takeScreenshot: 01-first-run
+- assertVisible: '.*set alarms and reminders.*'
 - tapOn: "Choose a model"
 - scrollUntilVisible:
     element: "Download Gemma 4 E2B"
