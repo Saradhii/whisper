@@ -22,5 +22,10 @@ appId: com.whisper.app
     notVisible: "Stop generating"
     timeout: 300000
 - takeScreenshot: ${SHOT}
+# The buttons under the newest reply are the last thing in the list. If they
+# cannot be seen, the chat did not scroll all the way.
+- extendedWaitUntil:
+    visible: "Copy reply"
+    timeout: 10000
 # A reply is words, never the markers the model writes calls with.
 - assertNotVisible: '.*(<\|tool|tool_call|call:[a-z_]+\{).*'

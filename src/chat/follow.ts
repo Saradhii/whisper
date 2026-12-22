@@ -35,3 +35,36 @@ export function scrollToEnd(list: { getScrollResponder(): unknown } | null, anim
   const view = list?.getScrollResponder() as { scrollToEnd(o: { animated: boolean }): void } | null | undefined;
   view?.scrollToEnd({ animated });
 }
+
+/** Is the last thing in the list in view? `last` is where it last said it was. */
+export const atEnd = (last: Scroll | null, content: number, view: number): boolean =>
+  content - view - (last?.y ?? 0) < 2;
+
+/** How long to wait before looking whether the list got there, in ms. */
+const LOOK_AFTER = [50, 150, 400, 1000, 2500];
+
+/**
+ * Goes to the end and makes sure of it. React Native runs scroll commands
+ * before it puts waiting rows on the screen, so on a busy phone the list goes
+ * to where the end was, and a reply that comes in one piece stays hidden.
+ */
+export function endKeeper(go: () => void, done: () => boolean) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const look = (n: number) => {
+    if (n >= LOOK_AFTER.length) return;
+    timer = setTimeout(() => {
+      if (done()) return;
+      go();
+      look(n + 1);
+    }, LOOK_AFTER[n]);
+  };
+  const stop = () => clearTimeout(timer);
+  return {
+    toEnd() {
+      stop();
+      go();
+      look(0);
+    },
+    stop,
+  };
+}

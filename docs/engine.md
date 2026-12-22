@@ -116,6 +116,9 @@ intended, and 25 at the app's temperature. The misses: a reminder in place of an
 alarm for a nap, more brightness in place of the torch, a needless look at the
 location, a needless web search.
 
+The emulator in CI is for whether things work, not for how fast: its processor
+has neither AVX2 nor FMA, and a turn takes 5 to 8 seconds there.
+
 On a real phone, Settings, Activity & speed shows the time to the first word and
 the tokens per second of each turn. The same lines are in the system log:
 

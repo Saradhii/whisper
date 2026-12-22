@@ -36,7 +36,7 @@ import {
   UserBubble,
 } from '@/src/chat/MessageRows';
 import type { ThinkingPhase } from '@/src/chat/orbPhase';
-import { follows, scrollToEnd, type Scroll } from '@/src/chat/follow';
+import { atEnd, endKeeper, follows, scrollToEnd, type Scroll } from '@/src/chat/follow';
 import type { Hooks } from '@/src/engine/assistant';
 import * as Engine from '@/src/engine/runtime';
 import { Touchable, useTheme, useThemedStyles, type Colors } from '@/src/theme';
@@ -92,6 +92,17 @@ export default function Chat() {
   /** Keep the newest message in view? Not while the user reads further up. */
   const followRef = useRef(true);
   const scrollRef = useRef<Scroll | null>(null);
+  const contentHeight = useRef(0);
+  const viewHeight = useRef(0);
+  const keeperRef = useRef<ReturnType<typeof endKeeper> | null>(null);
+  useEffect(() => {
+    const keeper = endKeeper(
+      () => scrollToEnd(listRef.current, false),
+      () => !followRef.current || atEnd(scrollRef.current, contentHeight.current, viewHeight.current),
+    );
+    keeperRef.current = keeper;
+    return keeper.stop;
+  }, []);
   useSyncExternalStore(ModelManager.subscribe, ModelManager.getVersion);
   useSyncExternalStore(TtsStore.subscribe, TtsStore.getVersion);
   useSyncExternalStore(ChatStore.subscribe, ChatStore.getVersion);
@@ -485,7 +496,7 @@ export default function Chat() {
     setShowJump(!followRef.current);
   };
   const toEnd = () => {
-    if (followRef.current) scrollToEnd(listRef.current, false);
+    if (followRef.current) keeperRef.current?.toEnd();
   };
   const followAgain = () => {
     followRef.current = true;
@@ -635,9 +646,15 @@ export default function Chat() {
           windowSize={11}
           // Non-animated: streaming appends land many times a second, and
           // animated scrolls stack up and fight each other into visible jank.
-          onContentSizeChange={toEnd}
+          onContentSizeChange={(_, height) => {
+            contentHeight.current = height;
+            toEnd();
+          }}
           // The keyboard makes the list smaller: keep its end in view.
-          onLayout={toEnd}
+          onLayout={(e) => {
+            viewHeight.current = e.nativeEvent.layout.height;
+            toEnd();
+          }}
           onScroll={onListScroll}
           scrollEventThrottle={100}
           renderItem={({ item }) =>
