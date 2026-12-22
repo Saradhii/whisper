@@ -49,9 +49,11 @@ boot() { # name of the virtual device, MB of memory
   adb wait-for-device
   adb logcat -c
   adb logcat -v time > "$OUT/logcat-$1.txt" 2>&1 &
-  # Slow enough to look at a download from all sides; background.sh lifts it.
-  # (The emulator lets several times as much through as it says here.)
-  adb shell settings put global ingress_rate_limit_in_bytes_per_second 1000000
+  # 4 MB/s: slow enough to look at a download from all sides. 10.0.2.2 is this
+  # machine, seen from the emulator. background.sh lifts the limit.
+  pkill -f smoke/slow.py || true
+  python3 .github/smoke/slow.py 8899 4000000 > "$OUT/slow-$1.txt" 2>&1 &
+  adb shell settings put global http_proxy 10.0.2.2:8899
 }
 boot test 8192
 
@@ -73,6 +75,8 @@ if [ "$status" -eq 0 ]; then
   maestro test .github/smoke/chat.yaml --test-output-dir "$OUT/chat" 2>&1 | tee "$OUT/chat-steps.txt" || status=$?
 fi
 shot after-chat
+# What was in front, for when the chat could not start.
+adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true
 if [ "$status" -eq 0 ]; then
   maestro test .github/smoke/live.yaml --test-output-dir "$OUT/live" || status=$?
 fi

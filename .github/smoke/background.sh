@@ -91,12 +91,11 @@ if grows 60 10; then log "note  it went on without the app being opened"; else l
 adb shell monkey -p "$APP" -c android.intent.category.LAUNCHER 1 > /dev/null 2>&1
 sleep 10
 shot 5-opened-again
-more() { there || grows "$@"; } # it may have finished by now
-check "it goes on once the app is open" more 30 10
+check "it goes on once the app is open" grows 30 10
 
 log "-- finishing off screen"
 adb shell input keyevent HOME
-adb shell settings put global ingress_rate_limit_in_bytes_per_second -1 # as fast as it goes
+pkill -USR1 -f smoke/slow.py # from here as fast as it goes
 last=-1; since=$(date +%s)
 until there; do
   now=$(got); log "      $now MB"
@@ -108,5 +107,7 @@ check "the notification says that it is ready" says "Gemma 4 E2B is ready" 15
 shade; shot 6-ready
 check "a tap on it opens the app" flow ready
 shot 7-opened
+unshade # still open when that failed, and then in the way of the chat
+adb shell settings put global http_proxy :0
 adb shell ls -la "/data/data/$APP/files/models/" | tee -a "$OUT/background.txt"
 exit "$failed"
