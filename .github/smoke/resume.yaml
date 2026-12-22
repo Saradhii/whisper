@@ -2,6 +2,14 @@
 # screen and goes on. From there, one step back is the chat.
 appId: com.whisper.app
 ---
+- runFlow:
+    when:
+      notVisible: "Resume"
+    commands:
+      - tapOn:
+          id: "android:id/expand_button"
+          below: "Silent" # as in pause.yaml
+          optional: true
 - tapOn: "Resume"
 - extendedWaitUntil:
     visible: "You can leave the app.*"

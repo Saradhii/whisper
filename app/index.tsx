@@ -565,7 +565,7 @@ export default function Chat() {
           <View style={styles.statusRow}>
             <Text style={styles.subtitle} numberOfLines={1}>
               {!active
-                ? 'no model installed'
+                ? coming ? 'model on its way' : 'no model installed'
                 : loadError
                   ? 'load failed'
                   : ready
@@ -786,6 +786,7 @@ export default function Chat() {
           busy={busy}
           ready={canSend}
           modelName={active?.name ?? null}
+          modelComing={!!coming}
           onPressModel={() => router.push('/models')}
           image={image}
           onPickImage={() => void pickImage()}

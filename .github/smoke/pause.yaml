@@ -7,6 +7,7 @@ appId: com.whisper.app
     commands:
       - tapOn:
           id: "android:id/expand_button"
+          below: "Silent" # the section it is in; other apps may be above
           optional: true
 - takeScreenshot: pause-1
 - tapOn: "Pause"

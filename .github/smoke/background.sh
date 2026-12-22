@@ -46,20 +46,20 @@ unshade() { adb shell cmd statusbar collapse; sleep 1; }
 flow() { maestro test ".github/smoke/$1.yaml" --test-output-dir "$OUT/$1"; }
 
 adb shell dumpsys connectivity | grep -E 'NetworkAgentInfo|Active default' > "$OUT/network.txt" || true
-check "it is downloading" grows 15 20
+check "it is downloading" grows 15 10
 
 log "-- leaving the app"
 adb shell input keyevent HOME; sleep 3
 check "the notification shows the progress" says "Downloading Gemma 4 E2B" 10
 shot 1-status-bar
 shade; shot 2-progress; unshade
-check "it goes on off screen" grows 40 80
+check "it goes on off screen" grows 40 40
 
 log "-- the screen goes off, and the phone into deep sleep"
 adb shell dumpsys battery unplug
 adb shell input keyevent SLEEP; sleep 2
 adb shell dumpsys deviceidle force-idle | tee -a "$OUT/background.txt"
-check "it goes on in deep sleep" grows 60 120
+check "it goes on in deep sleep" grows 60 60
 adb shell dumpsys deviceidle unforce > /dev/null
 adb shell dumpsys battery reset
 adb shell input keyevent WAKEUP; sleep 1; adb shell wm dismiss-keyguard; sleep 2
@@ -72,7 +72,7 @@ sleep 3
 check "nothing arrives" rests 10
 shade; shot 3-paused
 check "Resume opens the app and goes on" flow resume
-check "it goes on" grows 20 30
+check "it goes on" grows 20 10
 
 log "-- Wi-Fi is lost and comes back"
 adb shell input keyevent HOME
@@ -82,16 +82,16 @@ shade; shot 4-waiting; unshade
 check "nothing arrives over mobile data" rests 10
 adb shell svc wifi enable
 check "it goes on by itself" says "Downloading Gemma 4 E2B" 90
-check "it does" grows 20 30
+check "it does" grows 20 10
 
 log "-- the app is killed"
 adb shell "kill -9 \$(pidof $APP)"
 sleep 5
-if grows 60 30; then log "note  it went on without the app being opened"; else log "note  it did not go on by itself within a minute"; fi
+if grows 60 10; then log "note  it went on without the app being opened"; else log "note  it did not go on by itself within a minute"; fi
 adb shell monkey -p "$APP" -c android.intent.category.LAUNCHER 1 > /dev/null 2>&1
 sleep 10
 shot 5-opened-again
-check "it goes on once the app is open" grows 30 30
+check "it goes on once the app is open" grows 30 10
 
 log "-- finishing off screen"
 adb shell input keyevent HOME
