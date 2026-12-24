@@ -49,7 +49,8 @@ claim) # one agent at a time: claim <name>, free again after 30 minutes or with 
   echo "in use by $2" | sudo tee "$DATA/claim" ;;
 release) sudo rm -f "$DATA/claim" ;;
 install) ready; adb install -r -g "${2:?which APK?}" ;;
-open) ready; adb shell monkey -p "${2:?which package?}" -c android.intent.category.LAUNCHER 1 >/dev/null ;;
+open) ready; start=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "${2:?which package?}" | tr -d '\r' | tail -1)
+  [[ $start == */* ]] || die "$2 is not installed or has no screen to open"; adb shell am start -W -n "$start" | grep -E "Error|Status|TotalTime" ;;
 shot) ready; adb exec-out screencap -p > "${2:-screen.png}"; echo "${2:-screen.png}" ;;
 ui) ready; adb shell uiautomator dump /data/local/tmp/ui.xml >/dev/null; adb shell cat /data/local/tmp/ui.xml ;;
 tap) ready; adb shell input tap "$2" "$3" ;;
