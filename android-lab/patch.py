@@ -10,20 +10,22 @@ every error". Two layers against that:
    file, and /proc/sys read-only (except net, which is the container's own)
 2. the lines that write there are commented out
 
-init itself insists on writing mmap_rnd_bits and stops if it can't, so it gets
-a plain file for that.
+Android refuses to start if it can't write the settings in DUMMIES, so for each
+of those it gets a plain file of its own.
 """
 import re, sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
-GUARD = """on early-init
+DUMMIES = {"vm/mmap_rnd_bits": "33", "kernel/unprivileged_bpf_disabled": "2"}
+LAB = "/vendor/etc/android-lab"
+GUARD = f"""on early-init
     # android-lab: the host's kernel is not ours (see patch.py)
-    mount none /vendor/etc/android-lab/empty /proc/sysrq-trigger bind
-    mount none /vendor/etc/android-lab/empty /sys/power/state bind
+    mount none {LAB}/empty /proc/sysrq-trigger bind
+    mount none {LAB}/empty /sys/power/state bind
     mount none /proc/sys /proc/sys bind
     mount none /proc/sys/net /proc/sys/net bind
-    mount none /vendor/etc/android-lab/mmap_rnd_bits /proc/sys/vm/mmap_rnd_bits bind
+""" + "".join(f"    mount none {LAB}/{Path(d).name} /proc/sys/{d} bind\n" for d in DUMMIES) + """\
     mount none none /proc/sys remount bind ro
 """
 HOST = re.compile(r"^\s*(write\s+(/proc/sys/(?!net/)|/sys/(kernel/mm|module|power|block)/)|start llkd)")
@@ -34,10 +36,11 @@ assert text.count("\non early-init\n") == 1, "init.rc does not look as expected"
 if "android-lab:" not in text:
     main.write_text(text.replace("\non early-init\n", "\n" + GUARD, 1))
 
-lab = root / "vendor/etc/android-lab"
+lab = root / LAB[1:]
 lab.mkdir(exist_ok=True)
 (lab / "empty").write_text("")
-(lab / "mmap_rnd_bits").write_text("33\n")
+for d, value in DUMMIES.items():
+    (lab / Path(d).name).write_text(value + "\n")
 
 total = 0
 for rc in sorted(root.rglob("*.rc")):
