@@ -3,27 +3,32 @@
 set -euo pipefail
 here=$(dirname "$(readlink -f "$0")")
 NAME=android-lab IMAGE=android-lab:14 PORT=${ANDROID_LAB_PORT:-5555}
-DATA=${ANDROID_LAB_DATA:-/srv/android-lab} MEMORY=${ANDROID_LAB_MEMORY:-6g}
+DATA=${ANDROID_LAB_DATA:-/srv/android-lab} MEMORY=${ANDROID_LAB_MEMORY:-6g} WAIT=${ANDROID_LAB_WAIT:-180}
 export ANDROID_SERIAL=127.0.0.1:$PORT
 docker=(docker); docker info >/dev/null 2>&1 || docker=(sudo docker)
 die() { echo "android-lab: $*" >&2; exit 1; }
 up() { [ "$("${docker[@]}" inspect -f '{{.State.Running}}' $NAME 2>/dev/null)" = true ]; }
 ready() { up || die "Android is off. Start it with: android-lab start"; adb connect $ANDROID_SERIAL >/dev/null; }
 
+aside() { sudo rm -rf "$DATA/previous"; [ ! -d "$DATA/data" ] || sudo mv "$DATA/data" "$DATA/previous"; } # one copy back, no more
+
 wait_ready() {
-  for _ in $(seq 90); do
+  local end=$((SECONDS + WAIT))
+  while [ $SECONDS -lt $end ]; do
     up || { "${docker[@]}" logs --tail 20 $NAME; die "Android stopped while starting"; }
     adb connect $ANDROID_SERIAL >/dev/null 2>&1 || true
     [ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && return
     sleep 2
   done
-  die "Android did not finish starting in 3 minutes"
+  die "Android did not finish starting in $WAIT seconds"
 }
 
 case ${1:-help} in
 build) "${docker[@]}" build -t $IMAGE "$here" ;;
 start)
   up && { ready; echo "already on"; exit; }
+  # the driver belongs to one kernel version, and Ubuntu updates its kernel by itself
+  modinfo binder_linux >/dev/null 2>&1 || { sudo apt-get update -qq; sudo apt-get install -y "linux-modules-extra-$(uname -r)"; }
   grep -qw binder /proc/filesystems || sudo modprobe binder_linux devices=binder,hwbinder,vndbinder
   [ "$(cat /proc/sys/kernel/panic)" -gt 0 ] || die "kernel.panic is 0: after a crash this machine would hang. Set it to 10 first"
   "${docker[@]}" rm $NAME >/dev/null 2>&1 || true
@@ -54,14 +59,15 @@ key) ready; adb shell input keyevent "$2" ;;
 log) ready; if [ -n "${2:-}" ]; then adb logcat -d --pid="$(adb shell pidof "$2")"; else adb logcat -d -t 500; fi ;;
 save) # keep a copy of everything installed: save <name>, load <name>
   "$0" stop; sudo mkdir -p "$DATA/saved"; sudo tar -C "$DATA" --xattrs --numeric-owner -cf "$DATA/saved/${2:?name?}.tar" data; "$0" start ;;
-load) [ -f "$DATA/saved/${2:?name?}.tar" ] || die "no saved state $2"; "$0" stop; sudo mv "$DATA/data" "$DATA/before-load.$(date +%s)"; sudo tar -C "$DATA" --xattrs --numeric-owner -xf "$DATA/saved/$2.tar"; "$0" start ;;
+load) [ -f "$DATA/saved/${2:?name?}.tar" ] || die "no saved state $2"; "$0" stop; aside; sudo tar -C "$DATA" --xattrs --numeric-owner -xf "$DATA/saved/$2.tar"; "$0" start ;;
+reset) "$0" stop; aside; "$0" start ;; # a new, empty Android
 adb) ready; shift; adb "$@" ;;
 *) cat <<T
 android-lab start | stop | status | build
 android-lab claim <your name> | release
 android-lab install <apk> | open <package> | log [package]
 android-lab shot [file.png] | ui | tap <x> <y> | swipe <x1> <y1> <x2> <y2> | text <words> | key <BACK|HOME|ENTER>
-android-lab save <name> | load <name> | adb <anything>
+android-lab save <name> | load <name> | reset | adb <anything>
 How it works: $here/README.md
 T
 esac

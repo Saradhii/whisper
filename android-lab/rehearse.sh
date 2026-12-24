@@ -1,33 +1,49 @@
 #!/usr/bin/env bash
-# Start Android, use an app, then break Android on purpose. The machine must not notice.
+# Start Android, use an app, then break Android on purpose. The server must not
+# notice. Only on a machine that may crash. rehearse.sh <apk> [folder for results]
 set -euo pipefail
-lab="$(dirname "$0")/android-lab"; mkdir -p out
-d() { sudo docker exec android-lab "$@"; }
-kernel() { sudo sysctl -a 2>/dev/null | grep -vE "^net\.|random\.(uuid|boot_id|entropy)|^fs\.(dentry|inode|file-nr|quota)|ns_last_pid|netfilter|sched_domain|nr_dirtied|pty.nr|cdrom"; }
-alive() { systemctl is-system-running || true; systemctl is-active ssh docker | xargs echo "ssh, docker:"; findmnt -no OPTIONS / | cut -d, -f1; }
+lab="$(dirname "$(readlink -f "$0")")/android-lab" apk=${1:?which APK?} out=${2:-out}; mkdir -p "$out"
+docker=(docker); docker info >/dev/null 2>&1 || docker=(sudo docker)
+in_android() { "${docker[@]}" exec android-lab "$@"; }
+settings() { sudo sysctl -a 2>/dev/null | grep -E '^(kernel|vm|fs|dev|abi|debug)\.' | grep -vE 'random\.|^fs\.(dentry|inode|file-nr|quota|aio-nr)|ns_last_pid|sched_domain|pty\.nr|cdrom'; }
+changed() { settings | diff "$out/before.txt" - || true; }
+unprotected() { echo "NOT PROTECTED: $*"; exit 1; }
+say() { echo; echo "== $* ($(date +%T))"; }
+boot=$(cat /proc/sys/kernel/random/boot_id) watch=$(systemctl show -p MainPID --value ssh)
+server_fine() {
+  [ "$(cat /proc/sys/kernel/random/boot_id)" = "$boot" ] || unprotected "the server restarted"
+  [ "$(systemctl show -p MainPID --value ssh)" = "$watch" ] || unprotected "the server's programs were killed"
+  sudo touch /var/tmp/android-lab-test && sudo rm /var/tmp/android-lab-test || unprotected "the server's disk is read-only"
+  echo "server fine: not restarted, programs alive, disk writable"
+}
 
-kernel > out/before.txt; time "$lab" start
-echo "== settings of the machine that Android changed:"; kernel | diff out/before.txt - || true
+settings > "$out/before.txt"
+say start; "$lab" start
+say "server settings that Android changed"; changed
 
-echo "== the crash switch as Android sees it"
-for p in 1 $(d pidof system_server) $(d pidof vold); do d sh -c "echo pid $p; grep -E ' /proc/(sys|sysrq)' /proc/$p/mounts"; done
-[ "$(d stat -c %F /proc/sysrq-trigger | cut -d' ' -f1)" = regular ] || { echo "NOT PROTECTED"; exit 1; }
-d sh -c 'echo c > /proc/sysrq-trigger; echo i > /proc/sysrq-trigger'
-if d sh -c 'echo 1 > /proc/sys/kernel/panic_on_oops' 2>/dev/null; then echo "NOT PROTECTED"; exit 1; fi
-alive
+say "what Android can reach"
+for p in 1 $(in_android pidof system_server vold); do
+  m=$(in_android cat "/proc/$p/mounts")
+  grep -q ' /proc/sysrq-trigger ' <<<"$m" || unprotected "crash switch, process $p"
+  grep -qE ' /proc/sys [a-z]+ ro' <<<"$m" || unprotected "settings, process $p"
+done
+[ "$(in_android stat -c %F /proc/sysrq-trigger | cut -d' ' -f1)" = regular ] || unprotected "crash switch"
+in_android sh -c 'echo c > /proc/sysrq-trigger; echo i > /proc/sysrq-trigger; echo u > /proc/sysrq-trigger'
+! in_android sh -c 'echo 1 > /proc/sys/kernel/panic_on_oops' 2>/dev/null || unprotected "settings"
+server_fine
 
-echo "== an app"
-curl -sSLo out/app.apk https://github.com/Saradhii/whisper/releases/download/v2.0.1/whisper-v2.0.1.apk
-time "$lab" install out/app.apk; rm out/app.apk
-pkg=$("$lab" adb shell pm list packages -3 | tr -d '\r' | sed 's/package://' | head -1); echo "$pkg"
-"$lab" open "$pkg"; sleep 12; "$lab" shot out/app.png; "$lab" ui | grep -oE 'text="[^"]+"' | head -20
-"$lab" status
+say "use an app"
+"$lab" install "$apk"; pkg=$("$lab" adb shell pm list packages -3 | tr -d '\r' | sed 's/package://' | head -1); echo "$pkg"
+"$lab" open "$pkg"; sleep "${SETTLE:-12}"; "$lab" shot "$out/app.png"; "$lab" ui | grep -oE 'text="[^"]+"' | head -20 || true; "$lab" status
 
-echo "== Android restarts itself"; "$lab" adb shell reboot || true; sleep 15; alive; "$lab" status
-"$lab" start; "$lab" adb shell pm list packages -3
-echo "== a vital service dies again and again"
-for _ in 1 2 3 4 5 6; do d sh -c 'kill -9 $(pidof servicemanager)' 2>/dev/null || true; sleep 3; done; sleep 20; alive; "$lab" status
-"$lab" stop; "$lab" start; "$lab" open "$pkg"; sleep 8; "$lab" shot out/again.png
-echo "== save, load"; "$lab" save clean; "$lab" adb uninstall "$pkg"; "$lab" load clean; "$lab" adb shell pm list packages -3 | grep "$pkg"
-"$lab" stop; alive
-echo "== settings changed in the end:"; kernel | diff out/before.txt - || true
+say "Android restarts itself"
+"$lab" adb shell reboot || true; sleep 15; server_fine; "$lab" start; "$lab" adb shell pm list packages -3
+say "vital services die again and again"
+for _ in 1 2 3 4 5 6; do in_android sh -c 'kill -9 $(pidof servicemanager) $(pidof vold)' 2>/dev/null || true; sleep 3; done; sleep 20; server_fine; "$lab" status
+say "off and on"; "$lab" stop; "$lab" start; "$lab" open "$pkg"; sleep "${SETTLE:-12}"; "$lab" shot "$out/again.png"
+say "save, remove the app, load"
+"$lab" save rehearsal; "$lab" adb uninstall "$pkg"; "$lab" load rehearsal; "$lab" adb shell pm list packages -3 | grep "$pkg"
+say reset; "$lab" reset; [ -z "$("$lab" adb shell pm list packages -3)" ] || { echo "apps left after reset"; exit 1; }
+"$lab" stop; server_fine
+say "server settings changed in the end"; changed
+echo PASSED
