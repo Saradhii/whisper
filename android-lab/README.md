@@ -56,7 +56,9 @@ may write to `/proc/sysrq-trigger`: kill every process, make every disk
 read-only, crash. In a privileged container that hits the server. `patch.py` puts
 an empty file in that place, makes the kernel settings read-only for Android
 and takes the lines out that change them. The `Dockerfile` pins the image, so
-an update cannot undo it.
+an update cannot undo it. One setting still changes, because Android sets it before
+anything else: `kernel.kptr_restrict` becomes 2, which only hides more from
+other programs.
 
 `rehearse.sh` proves it: it starts Android, uses an app, breaks Android on
 purpose, and compares the server before and after. Run it after any change,
