@@ -70,8 +70,17 @@ whenever an app stops responding.
 purpose, and compares the server before and after. Run it after any change,
 on a machine that may crash.
 
-Ubuntu updates its kernel by itself, and the driver belongs to one kernel
-version. `start` installs the matching one.
+**The driver.** Ubuntu 22.04's own `binder_linux` crashes the server's kernel
+within a second of Android starting. In `binder_transaction()` it declares
+`struct lsmcontext lsmctx;`, never clears it, and then copies from the address
+it finds there. The 24.04 build is not affected, because its newer compiler
+clears such memory. So `build` makes the driver from Ubuntu's own source with
+that one line fixed, and puts it in `/lib/modules/<kernel>/updates`, where it is
+used instead of Ubuntu's. Ubuntu updates its kernel by itself, and a driver
+belongs to one kernel version: `start` makes a new one when it is missing.
+
+If the kernel reports an error while Android starts, `start` turns Android off
+again. After such an error it refuses to run until the server was restarted.
 
 If the server crashes anyway, `kernel.panic = 10` restarts it after ten
 seconds. `start` refuses to run without it.

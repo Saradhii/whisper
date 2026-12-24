@@ -4,6 +4,8 @@ set -euo pipefail
 here=$(dirname "$(readlink -f "$0")")
 NAME=android-lab IMAGE=android-lab:14 PORT=${ANDROID_LAB_PORT:-5555}
 DATA=${ANDROID_LAB_DATA:-/srv/android-lab} MEMORY=${ANDROID_LAB_MEMORY:-6g} WAIT=${ANDROID_LAB_WAIT:-180}
+PATH=$PATH:/usr/sbin:/sbin
+DRIVER=/lib/modules/$(uname -r)/updates/binder_linux.ko
 export ANDROID_SERIAL=127.0.0.1:$PORT
 docker=(docker); docker info >/dev/null 2>&1 || docker=(sudo docker)
 die() { echo "android-lab: $*" >&2; exit 1; }
@@ -12,6 +14,26 @@ ready() { up || die "Android is off. Start it with: android-lab start"; adb conn
 
 aside() { sudo rm -rf "$DATA/previous"; [ ! -d "$DATA/data" ] || sudo mv "$DATA/data" "$DATA/previous"; } # one copy back, no more
 
+# Ubuntu 22.04's binder driver uses memory it never cleared, and that crashes the server's kernel as soon as Android
+# talks (24.04's compiler clears it). So the lab builds the driver from Ubuntu's own source, with that line fixed
+driver() {
+  local kernel cc package version url tmp
+  [ ! -f "$DRIVER" ] || return 0
+  kernel=$(uname -r) cc=$(grep -oE 'gcc-[0-9]+' /proc/version | head -1)
+  type make patch "$cc" >/dev/null 2>&1 && [ -e "/lib/modules/$kernel/build/Makefile" ] ||
+    { sudo apt-get update -qq; sudo apt-get install -y make patch "$cc" "linux-headers-$kernel"; }
+  read -r package version < <(dpkg-query -W -f '${source:Package} ${source:Version}\n' "linux-headers-$kernel")
+  url=https://ports.ubuntu.com/ubuntu-ports/pool/main/l/$package/$package tmp=$(mktemp -d)
+  curl -fsSL "${url}_${version%%-*}.orig.tar.gz" | tar xz -C "$tmp" --strip-components=1 --wildcards '*/drivers/android/*'
+  curl -fsSL "${url}_$version.diff.gz" | gunzip | awk '/^--- linux-/{on = /\/drivers\/android\//} on' | patch -s -d "$tmp" -p1
+  sed -i 's/^\tstruct lsmcontext lsmctx;$/\tstruct lsmcontext lsmctx = {};/' "$tmp/drivers/android/binder.c"
+  grep -q 'struct lsmcontext lsmctx = {};' "$tmp/drivers/android/binder.c" || die "Ubuntu changed the binder driver. Read binder_transaction() in $tmp/drivers/android/binder.c before going on"
+  make -C "/lib/modules/$kernel/build" M="$tmp/drivers/android" CC="$cc" modules
+  sudo install -D -m 644 "$tmp/drivers/android/binder_linux.ko" "$DRIVER"; sudo depmod; rm -rf "$tmp"
+}
+
+kernel_fine() { (( ($(cat /proc/sys/kernel/tainted) & (128 | 512 | 16384)) == 0 )); } # no crash, warning or stuck processor since the last boot
+
 SETUP='[ "$(getprop sys.boot_completed)" = 1 ] && settings put global window_animation_scale 0 && settings put global transition_animation_scale 0 &&
 settings put global animator_duration_scale 0 && svc power stayon true && input keyevent WAKEUP && wm dismiss-keyguard && pm path android >/dev/null && echo settled'
 
@@ -19,6 +41,7 @@ wait_ready() {
   local end=$((SECONDS + WAIT))
   while [ $SECONDS -lt $end ]; do
     up || { "${docker[@]}" logs --tail 20 $NAME; die "Android stopped while starting"; }
+    kernel_fine || { "$0" stop; die "the server's kernel reported an error, so Android is off again. Read: sudo journalctl -k"; }
     adb connect $ANDROID_SERIAL >/dev/null 2>&1 || true
     # Android says "completed" before everything answers, so ask the parts that apps and agents need
     [ "$(timeout 15 adb shell "$SETUP" 2>/dev/null | tr -d '\r' | tail -1)" = settled ] && return
@@ -28,12 +51,13 @@ wait_ready() {
 }
 
 case ${1:-help} in
-build) "${docker[@]}" build -t $IMAGE "$here" ;;
+build) driver; "${docker[@]}" build -t $IMAGE "$here" ;;
 start)
   up && { ready; echo "already on"; exit; }
-  # the driver belongs to one kernel version, and Ubuntu updates its kernel by itself
-  modinfo binder_linux >/dev/null 2>&1 || { sudo apt-get update -qq; sudo apt-get install -y "linux-modules-extra-$(uname -r)"; }
+  kernel_fine || die "the server's kernel reported an error since its last boot. Read: sudo journalctl -k. Then restart the server"
+  driver # it belongs to one kernel version, and Ubuntu updates its kernel by itself
   grep -qw binder /proc/filesystems || sudo modprobe binder_linux devices=binder,hwbinder,vndbinder
+  [ "$(cat /sys/module/binder_linux/srcversion)" = "$(modinfo -F srcversion "$DRIVER")" ] || die "Ubuntu's own binder driver is loaded, which crashes the server. Restart the server first"
   [ "$(cat /proc/sys/kernel/panic)" -gt 0 ] || die "kernel.panic is 0: after a crash this machine would hang. Set it to 10 first"
   "${docker[@]}" rm $NAME >/dev/null 2>&1 || true
   sudo mkdir -p "$DATA/data"

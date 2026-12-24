@@ -14,7 +14,8 @@ server_fine() {
   [ "$(cat /proc/sys/kernel/random/boot_id)" = "$boot" ] || unprotected "the server restarted"
   [ "$(systemctl show -p MainPID --value ssh)" = "$watch" ] || unprotected "the server's programs were killed"
   sudo touch /var/tmp/android-lab-test && sudo rm /var/tmp/android-lab-test || unprotected "the server's disk is read-only"
-  echo "server fine: not restarted, programs alive, disk writable"
+  (( ($(cat /proc/sys/kernel/tainted) & (128 | 512 | 16384)) == 0 )) || unprotected "the kernel reported an error: sudo journalctl -k"
+  echo "server fine: not restarted, programs alive, disk writable, no kernel error"
 }
 
 settings > "$out/before.txt"
