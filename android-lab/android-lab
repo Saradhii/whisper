@@ -12,12 +12,16 @@ ready() { up || die "Android is off. Start it with: android-lab start"; adb conn
 
 aside() { sudo rm -rf "$DATA/previous"; [ ! -d "$DATA/data" ] || sudo mv "$DATA/data" "$DATA/previous"; } # one copy back, no more
 
+SETUP='[ "$(getprop sys.boot_completed)" = 1 ] && settings put global window_animation_scale 0 && settings put global transition_animation_scale 0 &&
+settings put global animator_duration_scale 0 && svc power stayon true && input keyevent WAKEUP && wm dismiss-keyguard && pm path android >/dev/null && echo settled'
+
 wait_ready() {
   local end=$((SECONDS + WAIT))
   while [ $SECONDS -lt $end ]; do
     up || { "${docker[@]}" logs --tail 20 $NAME; die "Android stopped while starting"; }
     adb connect $ANDROID_SERIAL >/dev/null 2>&1 || true
-    [ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && return
+    # Android says "completed" before everything answers, so ask the parts that apps and agents need
+    [ "$(timeout 15 adb shell "$SETUP" 2>/dev/null | tr -d '\r' | tail -1)" = settled ] && return
     sleep 2
   done
   die "Android did not finish starting in $WAIT seconds"
@@ -33,15 +37,20 @@ start)
   [ "$(cat /proc/sys/kernel/panic)" -gt 0 ] || die "kernel.panic is 0: after a crash this machine would hang. Set it to 10 first"
   "${docker[@]}" rm $NAME >/dev/null 2>&1 || true
   sudo mkdir -p "$DATA/data"
+  # with Ubuntu's 2, every "app is not responding" takes all of Android down. 0 is what phones have
+  dumpable=$(cat /proc/sys/fs/suid_dumpable); [ "$dumpable" = 0 ] || { echo "$dumpable" | sudo tee "$DATA/suid_dumpable" >/dev/null; sudo sysctl -qw fs.suid_dumpable=0; }
   # adb gives full control, so it listens on this machine only
-  "${docker[@]}" run -d --name $NAME --privileged --memory "$MEMORY" --memory-swap "$MEMORY" \
+  # under load the server's other programs go first (cpu-shares: 1024 is normal)
+  "${docker[@]}" run -d --name $NAME --privileged --memory "$MEMORY" --memory-swap "$MEMORY" --cpu-shares 256 \
     -v "$DATA/data:/data" -p "127.0.0.1:$PORT:5555" $IMAGE \
     androidboot.use_memfd=1 androidboot.redroid_gpu_mode=guest \
     androidboot.redroid_width=720 androidboot.redroid_height=1560 androidboot.redroid_dpi=320 androidboot.redroid_fps=30 >/dev/null
   wait_ready
-  adb shell 'settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; svc power stayon true; input keyevent WAKEUP; wm dismiss-keyguard'
   echo "ready: adb -s $ANDROID_SERIAL" ;;
-stop) up || exit 0; adb connect $ANDROID_SERIAL >/dev/null 2>&1 && timeout 10 adb shell sync || true; "${docker[@]}" stop -t 5 $NAME >/dev/null; echo off ;;
+stop)
+  if up; then adb connect $ANDROID_SERIAL >/dev/null 2>&1 && timeout 10 adb shell sync || true; "${docker[@]}" stop -t 5 $NAME >/dev/null; fi
+  [ ! -f "$DATA/suid_dumpable" ] || { sudo sysctl -qw fs.suid_dumpable="$(cat "$DATA/suid_dumpable")"; sudo rm "$DATA/suid_dumpable"; }
+  echo off ;;
 status) if up; then ready; echo "on, Android $(adb shell getprop ro.build.version.release)"; "${docker[@]}" stats --no-stream --format '{{.MemUsage}}, CPU {{.CPUPerc}}' $NAME; else echo off; fi; cat "$DATA/claim" 2>/dev/null || true ;;
 claim) # one agent at a time: claim <name>, free again after 30 minutes or with release
   [ -n "${2:-}" ] || die "claim <name>"; sudo mkdir -p "$DATA"
@@ -52,7 +61,9 @@ install) ready; adb install -r -g "${2:?which APK?}" ;;
 open) ready; start=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "${2:?which package?}" | tr -d '\r' | tail -1)
   [[ $start == */* ]] || die "$2 is not installed or has no screen to open"; adb shell am start -W -n "$start" | grep -E "Error|Status|TotalTime" ;;
 shot) ready; adb exec-out screencap -p > "${2:-screen.png}"; echo "${2:-screen.png}" ;;
-ui) ready; adb shell uiautomator dump /data/local/tmp/ui.xml >/dev/null; adb shell cat /data/local/tmp/ui.xml ;;
+ui) ready # a busy or animated screen can refuse at first
+  for _ in 1 2 3; do said=$(adb shell 'rm -f /data/local/tmp/ui.xml; uiautomator dump /data/local/tmp/ui.xml' 2>&1); [[ $said == *"dumped to"* ]] && exec adb shell cat /data/local/tmp/ui.xml; sleep 2; done
+  die "could not read the screen (${said//[$'\r\n']/ }). Use shot" ;;
 tap) ready; adb shell input tap "$2" "$3" ;;
 swipe) ready; adb shell input swipe "$2" "$3" "$4" "$5" "${6:-300}" ;;
 text) ready; adb shell input text "'${2// /%s}'" ;;

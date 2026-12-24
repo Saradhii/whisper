@@ -44,7 +44,8 @@ Turn Android off with `android-lab stop` when nobody needs it: it uses about
 - **Never start another Android image on this server, and never `docker run
   --privileged` one.** The ordinary image can take the whole server down; see below.
 - adb gives full control without a password. It listens on 127.0.0.1 only. Keep it so.
-- Other services run on the same server. Keep the memory limit.
+- Other services run on the same server. Keep the memory limit and the
+  low CPU priority.
 
 ## How it works
 
@@ -59,6 +60,11 @@ and takes the lines out that change them. The `Dockerfile` pins the image, so
 an update cannot undo it. One setting still changes, because Android sets it before
 anything else: `kernel.kptr_restrict` becomes 2, which only hides more from
 other programs.
+
+While Android is on, `start` also sets `fs.suid_dumpable` to 0, the kernel's
+default and what phones have; `stop` puts the old value back. Ubuntu's 2 (for
+its crash reports) makes Android kill its own network process, and then itself,
+whenever an app stops responding.
 
 `rehearse.sh` proves it: it starts Android, uses an app, breaks Android on
 purpose, and compares the server before and after. Run it after any change,

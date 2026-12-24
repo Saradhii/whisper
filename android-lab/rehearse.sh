@@ -32,6 +32,10 @@ in_android sh -c 'echo c > /proc/sysrq-trigger; echo i > /proc/sysrq-trigger; ec
 ! in_android sh -c 'echo 1 > /proc/sys/kernel/panic_on_oops' 2>/dev/null || unprotected "settings"
 server_fine
 
+say "a snapshot of Android's own processes, as after an app that hangs"
+p=$(in_android pidof com.android.networkstack.process); in_android debuggerd -b "$p" >/dev/null; sleep 3
+[ "$(in_android pidof com.android.networkstack.process)" = "$p" ] || { echo "the snapshot killed it: check fs.suid_dumpable"; exit 1; }
+
 say "use an app"
 "$lab" install "$apk"; pkg=$("$lab" adb shell pm list packages -3 | tr -d '\r' | sed 's/package://' | head -1); echo "$pkg"
 "$lab" open "$pkg"; sleep "${SETTLE:-12}"; "$lab" shot "$out/app.png"; "$lab" ui | grep -oE 'text="[^"]+"' | head -20 || true; "$lab" status
