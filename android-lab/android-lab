@@ -44,7 +44,7 @@ wait_ready() {
     kernel_fine || { "$0" stop; die "the server's kernel reported an error, so Android is off again. Read: sudo journalctl -k"; }
     adb connect $ANDROID_SERIAL >/dev/null 2>&1 || true
     # Android says "completed" before everything answers, so ask the parts that apps and agents need
-    [ "$(timeout 15 adb shell "$SETUP" 2>/dev/null | tr -d '\r' | tail -1)" = settled ] && return
+    [ "$(timeout 60 adb shell "$SETUP" 2>/dev/null | tr -d '\r' | tail -1)" = settled ] && return
     sleep 2
   done
   die "Android did not finish starting in $WAIT seconds"
