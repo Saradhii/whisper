@@ -1,81 +1,161 @@
-// Cold-start splash: the launcher icon's mascot, drawn as vector, settles into
-// place on the app's own background, opens its eyes, and blinks once; the
-// wordmark rises in under it. Then the whole overlay lifts off the chat screen,
-// which has been mounting (and loading the model) underneath the entire time.
+// The opening: a sun rises behind fluted glass, is eclipsed, and the ring opens
+// into a horizon while the flower (the app's mark) opens where the sun was.
+// What it looks like at a given moment is in dawn.ts and dawnShader.ts; this
+// file only runs the clock, draws, and decides when to get out of the way.
 //
-// The point of the design is continuity. The user has just tapped this exact
-// mark on their home screen, so the splash picks it up — same shape, same
-// colours (see mascot.ts) — instead of introducing a second identity, and it
-// sits on the theme background so the hand-off to the app is a fade between two
-// frames that already agree. No bloom, no glow: the mark is the only colour.
+// The chat mounts, and starts to load the model, underneath the entire time. The
+// opening never waits for that and never adds to it: it ends by itself, a tap
+// ends it sooner, and after the first time it is the short version. The one
+// exception is the very first launch, when there is no model and so nothing
+// underneath to get to yet: that one ends on a button.
 //
 // Mounted only by the root layout, so it plays on cold start and never on
 // resume from background (no remount). Respects reduce-motion.
-import { Canvas, Group, LinearGradient, Path, Shader, Skia, vec } from '@shopify/react-native-skia';
-import { useEffect } from 'react';
-import { AccessibilityInfo, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { InstrumentSans_400Regular } from '@expo-google-fonts/instrument-sans/400Regular';
+import { InstrumentSans_600SemiBold } from '@expo-google-fonts/instrument-sans/600SemiBold';
+import {
+  BlurMask,
+  Canvas,
+  Fill,
+  Group,
+  Path,
+  Shader,
+  Skia,
+  Text as SkiaText,
+  useFont,
+  type SkFont,
+} from '@shopify/react-native-skia';
+import { useEffect, useMemo, useRef } from 'react';
+import { AccessibilityInfo, PixelRatio, Pressable, StyleSheet, Text } from 'react-native';
 import Animated, {
   Easing,
+  ReduceMotion,
   runOnJS,
   useAnimatedStyle,
   useDerivedValue,
+  useFrameCallback,
   useSharedValue,
   withDelay,
   withSequence,
   withTiming,
+  type SharedValue,
 } from 'react-native-reanimated';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaFrame, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useThemedStyles, type Colors } from '@/src/theme';
+import { Touchable, useTheme } from '@/src/theme';
 
 import {
-  BODY_PATH,
-  EYE_CENTERS,
-  EYE_COLOR,
-  EYE_PATH,
-  EYE_TILT_RAD,
-  FILL_COLORS,
-  FILL_FALLBACK,
-  FILL_SKSL,
-  MASCOT_RADIUS,
-} from './mascot';
+  BUTTON,
+  END,
+  flowerPath,
+  LINE,
+  LOOKS,
+  NAME,
+  outCubic,
+  part,
+  piece,
+  SHORT_END,
+  shortened,
+  stage,
+  uniforms,
+  type Scheme,
+} from './dawn';
 
-/** Tip-to-tip diameter of the mark, in dp. */
-const MARK = 132;
-/** The canvas is larger than the mark so the exit lift never clips a tip. */
-const BOX = 176;
-const UNIT = MARK / 2 / MASCOT_RADIUS;
+/**
+ * welcome: the first launch, with nothing installed. All of it, then a button.
+ * full:    the first time for someone who already has a model. All of it.
+ * short:   every launch after that.
+ */
+export type Opening = 'welcome' | 'full' | 'short';
 
-// A missing shader must not take the cold start down with it — the splash is
-// the one screen every launch goes through. Null falls back to a plain
-// gradient in the icon's colours.
-const fillEffect = (() => {
-  try {
-    return Skia.RuntimeEffect.Make(FILL_SKSL);
-  } catch {
-    return null;
-  }
-})();
-const fillUniforms = { uColors: FILL_COLORS };
+/** The way out: the opening fades off the app underneath. */
+const LEAVE_MS = 360;
+const SKIP_MS = 220;
+/** How long the finished picture stands still when motion is reduced. */
+const STILL_MS = 1100;
+/** The system's splash fades off the opening, which has the same ground. Nothing should happen under it. */
+export const SYSTEM_FADE_MS = 150;
+/** A frame that takes no longer than this is on time; and how long to wait for one before starting anyway. */
+const ON_TIME_MS = 40;
+const PATIENCE_MS = 1000;
+/** On the welcome screen the light keeps breathing while nobody taps. After a minute it rests. */
+const BREATHE_S = 60;
 
-// Decelerating curves only: everything arrives and settles, nothing bounces
-// around. The one exception is the eyes, which overshoot a touch as they open
-// — that is the moment the mark stops being a shape and becomes a character.
-const SETTLE = Easing.bezier(0.22, 1, 0.36, 1);
-const POP = Easing.bezier(0.34, 1.56, 0.64, 1);
+// Reduce-motion is handled here, by showing the finished picture. Left to
+// itself, Reanimated would also drop the delay that keeps it on screen.
+const NEVER = ReduceMotion.Never;
+function linear(seconds: number) {
+  'worklet';
+  return { duration: seconds * 1000, easing: Easing.linear, reduceMotion: NEVER };
+}
 
-export default function AnimatedSplash({ onDone }: { onDone: () => void }) {
-  const styles = useThemedStyles(createStyles);
-  const { height } = useWindowDimensions();
+// A missing shader must not take the cold start down with it: every launch goes
+// through here. Without one it is the flower and the name on the plain ground.
+const effects = Object.fromEntries(
+  (['light', 'dark'] as const).map((scheme) => {
+    try {
+      return [scheme, Skia.RuntimeEffect.Make(LOOKS[scheme].sksl)];
+    } catch {
+      return [scheme, null];
+    }
+  }),
+) as Record<Scheme, ReturnType<typeof Skia.RuntimeEffect.Make>>;
+
+export default function AnimatedSplash({ opening, onDone }: { opening: Opening; onDone: () => void }) {
+  const { scheme } = useTheme();
+  const { width, height } = useSafeAreaFrame();
   const insets = useSafeAreaInsets();
+  const place = useMemo(() => stage(width, height, insets.bottom), [width, height, insets.bottom]);
+  const look = useMemo(() => {
+    const { sksl: _, ...rest } = LOOKS[scheme]; // the source need not travel to the UI thread
+    return rest;
+  }, [scheme]);
+  const effect = effects[scheme];
+  const nameFont = useFont(InstrumentSans_600SemiBold, NAME.size);
+  const lineFont = useFont(InstrumentSans_400Regular, LINE.size);
 
-  const enter = useSharedValue(0); // mark: scale + turn into place
-  const fade = useSharedValue(0); // mark: opacity (quicker than the settle)
-  const eyes = useSharedValue(0); // eye openness; dips for the blink
-  const word = useSharedValue(0); // wordmark reveal
-  const foot = useSharedValue(0); // footer line reveal
-  const lift = useSharedValue(0); // exit: lockup eases toward the viewer
-  const exit = useSharedValue(0); // exit: overlay fades off the app
+  const clock = useSharedValue(0); // seconds since the start
+  const exit = useSharedValue(0); // 0 covers the app .. 1 gone
+  const still = useSharedValue(false); // motion is reduced
+  const begun = useSharedValue(false);
+  const leaving = useRef(false);
+
+  const t = useDerivedValue(() => (opening === 'short' ? shortened(clock.value) : clock.value), [opening]);
+
+  const begin = () => {
+    'worklet';
+    begun.set(true);
+    if (still.value) clock.set(END);
+    if (opening === 'welcome') {
+      if (!still.value) clock.set(withTiming(END + BREATHE_S, linear(END + BREATHE_S)));
+      return; // the button ends it
+    }
+    const lasts = opening === 'short' ? SHORT_END : END;
+    // The clock runs on during the fade: the light must not freeze first.
+    if (!still.value) clock.set(withTiming(lasts + LEAVE_MS / 1000, linear(lasts + LEAVE_MS / 1000)));
+    exit.set(
+      withDelay(
+        still.value ? STILL_MS : lasts * 1000,
+        withTiming(1, { duration: LEAVE_MS, easing: Easing.in(Easing.quad), reduceMotion: NEVER }, (finished) => {
+          'worklet';
+          if (finished) runOnJS(onDone)();
+        }),
+        NEVER,
+      ),
+    );
+  };
+
+  // The busiest moment of the app's life is the one in which this has to start:
+  // the system's splash is still on top, the chat is mounting, and the first
+  // frame compiles the shader. A clock that ran meanwhile would skip the
+  // sunrise, so it waits, on an empty ground, for the first frame that is on time.
+  const waiting = useFrameCallback((frame) => {
+    'worklet';
+    if (begun.value) return;
+    const since = frame.timeSinceFirstFrame;
+    const onTime = (frame.timeSincePreviousFrame ?? Infinity) < ON_TIME_MS;
+    if (since > PATIENCE_MS || (since > SYSTEM_FADE_MS && onTime)) begin();
+  }, false);
 
   useEffect(() => {
     let cancelled = false;
@@ -83,134 +163,148 @@ export default function AnimatedSplash({ onDone }: { onDone: () => void }) {
       .catch(() => false)
       .then((reduced) => {
         if (cancelled) return;
-        const finish = (finished?: boolean) => {
-          'worklet';
-          if (finished) runOnJS(onDone)();
-        };
-        if (reduced) {
-          // Same composition, no movement: hold the finished frame, cross-fade.
-          enter.value = 1;
-          fade.value = 1;
-          eyes.value = 1;
-          word.value = 1;
-          foot.value = 1;
-          exit.value = withDelay(1100, withTiming(1, { duration: 300 }, finish));
-          return;
-        }
-        enter.value = withTiming(1, { duration: 720, easing: SETTLE });
-        fade.value = withTiming(1, { duration: 180, easing: Easing.out(Easing.quad) });
-        eyes.value = withSequence(
-          withDelay(440, withTiming(1, { duration: 300, easing: POP })),
-          withDelay(400, withTiming(0.08, { duration: 80, easing: Easing.in(Easing.quad) })),
-          withTiming(1, { duration: 170, easing: Easing.out(Easing.cubic) }),
-        );
-        word.value = withDelay(380, withTiming(1, { duration: 560, easing: SETTLE }));
-        foot.value = withDelay(640, withTiming(1, { duration: 480, easing: Easing.out(Easing.quad) }));
-        lift.value = withDelay(1760, withTiming(1, { duration: 360, easing: Easing.in(Easing.quad) }));
-        exit.value = withDelay(
-          1760,
-          withTiming(1, { duration: 360, easing: Easing.in(Easing.quad) }, finish),
-        );
+        still.set(reduced);
+        waiting.setActive(true);
       });
     return () => {
       cancelled = true;
     };
-  }, [enter, fade, eyes, word, foot, lift, exit, onDone]);
+  }, [still, waiting]);
 
-  // The body turns a quarter (two of its eight arms) as it grows in. The
-  // silhouette is identical every 45°, so it reads as the mark spinning down
-  // to rest rather than as a shape rotating into the right orientation.
-  const markTransform = useDerivedValue(() => [
-    { translateX: BOX / 2 },
-    { translateY: BOX / 2 },
-    { scale: UNIT * (0.62 + 0.38 * enter.value) },
-    { rotate: (enter.value - 1) * (Math.PI / 2) },
-  ]);
-  // Blink along each eye's own (tilted) long axis, hence rotate before scaleY.
-  const leftEye = useDerivedValue(() => [
-    { translateX: EYE_CENTERS[0]![0] },
-    { translateY: EYE_CENTERS[0]![1] },
-    { rotate: EYE_TILT_RAD },
-    { scaleY: eyes.value },
-  ]);
-  const rightEye = useDerivedValue(() => [
-    { translateX: EYE_CENTERS[1]![0] },
-    { translateY: EYE_CENTERS[1]![1] },
-    { rotate: EYE_TILT_RAD },
-    { scaleY: eyes.value },
-  ]);
+  const leave = (duration: number) => {
+    if (leaving.current) return;
+    leaving.current = true;
+    begun.set(true);
+    exit.set(
+      withTiming(1, { duration, easing: Easing.out(Easing.quad), reduceMotion: NEVER }, (finished) => {
+        'worklet';
+        if (finished) runOnJS(onDone)();
+      }),
+    );
+  };
+
+  // A tap ends the opening. The first one has a button to get to, so there it
+  // jumps ahead to the button instead.
+  const skip = () => {
+    if (opening !== 'welcome') return leave(SKIP_MS);
+    if (clock.get() >= BUTTON.to) return;
+    begun.set(true);
+    clock.set(withSequence(NEVER, withTiming(END, linear(0.35)), withTiming(END + BREATHE_S, linear(BREATHE_S))));
+  };
+
+  const pixel = 1 / (place.scale * PixelRatio.get());
+  const drawing = useDerivedValue(() => uniforms(t.value, look, place, pixel), [look, place, pixel]);
+  const inPlace = useMemo(() => [{ scale: place.scale }, { translateX: place.left }], [place]);
+  const flowerInPlace = useMemo(() => [{ translateX: place.x }, { translateY: place.y }], [place]);
+  const plainFlower = useMemo(() => (effect ? null : flowerPath(136)), [effect]);
+  const plainOpacity = useDerivedValue(() => part(t.value, 1.7, 2.3));
 
   const overlayStyle = useAnimatedStyle(() => ({ opacity: 1 - exit.value }));
-  const lockupStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: 1 + 0.05 * lift.value }],
-  }));
-  const wordStyle = useAnimatedStyle(() => ({
-    opacity: word.value,
-    transform: [{ translateY: (1 - word.value) * 12 }],
-  }));
-  const footStyle = useAnimatedStyle(() => ({ opacity: foot.value }));
+  const buttonStyle = useAnimatedStyle(() => {
+    const k = outCubic(part(t.value, BUTTON.from, BUTTON.to));
+    return { opacity: k, transform: [{ translateY: (1 - k) * 10 }] };
+  });
 
   return (
-    <Animated.View
-      style={[StyleSheet.absoluteFill, styles.root, overlayStyle]}
-      accessible
-      accessibilityRole="image"
-      accessibilityLabel="Whisper">
-      {/* Optical centre, not geometric: a lockup dead-centre on a tall phone
-          reads as sagging, so it rides a little above the midline. */}
-      <Animated.View style={[styles.lockup, { marginBottom: height * 0.07 }, lockupStyle]}>
-        <Canvas style={styles.canvas}>
-          <Group transform={markTransform} opacity={fade}>
-            <Path path={BODY_PATH}>
-              {fillEffect ? (
-                <Shader source={fillEffect} uniforms={fillUniforms} />
-              ) : (
-                <LinearGradient
-                  start={vec(-MASCOT_RADIUS, 0)}
-                  end={vec(MASCOT_RADIUS, 0)}
-                  colors={[...FILL_FALLBACK]}
-                />
-              )}
-            </Path>
-            <Group transform={leftEye}>
-              <Path path={EYE_PATH} color={EYE_COLOR} />
-            </Group>
-            <Group transform={rightEye}>
-              <Path path={EYE_PATH} color={EYE_COLOR} />
-            </Group>
+    <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: look.ground }, overlayStyle]}>
+      <Pressable
+        style={StyleSheet.absoluteFill}
+        onPress={skip}
+        accessibilityRole="image"
+        accessibilityLabel={`${NAME.text}. ${LINE.text}.`}>
+        <Canvas style={styles.fill} pointerEvents="none">
+          <Group transform={inPlace}>
+            {effect ? (
+              <Fill>
+                <Shader source={effect} uniforms={drawing} />
+              </Fill>
+            ) : null}
+            {plainFlower ? (
+              <Group transform={flowerInPlace}>
+                <Path path={plainFlower} color={look.flower} opacity={plainOpacity} />
+              </Group>
+            ) : null}
+            <Words of={NAME} pieces={LETTERS} font={nameFont} x={place.x} y={place.nameY} color={look.name} t={t} />
+            <Words of={LINE} pieces={WORDS} font={lineFont} x={place.x} y={place.lineY} color={look.line} t={t} />
           </Group>
         </Canvas>
-        <Animated.Text style={[styles.word, wordStyle]} allowFontScaling={false}>
-          whisper
-        </Animated.Text>
-      </Animated.View>
-      <View style={[styles.footWrap, { bottom: insets.bottom + 28 }]} pointerEvents="none">
-        <Animated.Text style={[styles.foot, footStyle]} maxFontSizeMultiplier={1.3}>
-          Runs entirely on this phone
-        </Animated.Text>
-      </View>
+      </Pressable>
+      {opening === 'welcome' ? (
+        <Animated.View
+          style={[styles.buttonRow, { bottom: height - place.buttonY * place.scale }, buttonStyle]}
+          pointerEvents="box-none">
+          <Touchable
+            style={[styles.button, { backgroundColor: look.button }]}
+            // Before it can be seen, a tap there is a tap on the opening.
+            onPress={() => (clock.get() < BUTTON.from ? skip() : leave(LEAVE_MS))}
+            accessibilityRole="button">
+            <Text style={[styles.buttonText, { color: look.onButton }]} maxFontSizeMultiplier={1.3}>
+              Get started
+            </Text>
+          </Touchable>
+        </Animated.View>
+      ) : null}
     </Animated.View>
   );
 }
 
-const createStyles = (colors: Colors) =>
-  StyleSheet.create({
-    root: { backgroundColor: colors.bg, alignItems: 'center', justifyContent: 'center' },
-    lockup: { alignItems: 'center' },
-    canvas: { width: BOX, height: BOX },
-    // Lowercase geometric sans, tracked in slightly: at this size Poppins'
-    // default spacing is airy enough to read as a caption, not a name. The
-    // negative top margin takes back the canvas's lift headroom so the gap
-    // between mark and name is 16dp, measured from the lowest arm tip.
-    word: {
-      marginTop: 16 - (BOX - MARK) / 2,
-      fontFamily: 'Poppins_600SemiBold',
-      fontSize: 32,
-      lineHeight: 40,
-      letterSpacing: -0.9,
-      color: colors.text,
-      includeFontPadding: false,
-    },
-    footWrap: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
-    foot: { fontSize: 13, letterSpacing: 0.1, color: colors.textSecondary },
-  });
+const LETTERS = [...NAME.text];
+/** Each with the space after it, which it is drawn with. */
+const WORDS = LINE.text.split(/(?<= )/);
+
+type Wording = typeof NAME | typeof LINE;
+
+/** A centred line of text that comes into focus piece by piece. */
+function Words({ of, pieces, font, x, y, color, t }: {
+  of: Wording;
+  pieces: string[];
+  font: SkFont | null;
+  x: number;
+  y: number;
+  color: string;
+  t: SharedValue<number>;
+}) {
+  const starts = useMemo(() => {
+    if (!font) return [];
+    const widths = pieces.map((p) => font.getGlyphWidths(font.getGlyphIDs(p)).reduce((a, b) => a + b, 0) + of.tracking);
+    const total = widths.reduce((a, b) => a + b, 0) - of.tracking;
+    return widths.map((_, i) => x - total / 2 + widths.slice(0, i).reduce((a, b) => a + b, 0));
+  }, [font, of, pieces, x]);
+
+  if (!font) return null;
+  return pieces.map((text, i) => (
+    <Piece key={i} of={of} text={text} i={i} n={pieces.length} font={font} x={starts[i]!} y={y} color={color} t={t} />
+  ));
+}
+
+function Piece({ of, text, i, n, font, x, y, color, t }: {
+  of: Wording;
+  text: string;
+  i: number;
+  n: number;
+  font: SkFont;
+  x: number;
+  y: number;
+  color: string;
+  t: SharedValue<number>;
+}) {
+  const { from, to, overlap, blur, rise } = of;
+  const there = useDerivedValue(() => piece(part(t.value, from, to), i, n, overlap));
+  const at = useDerivedValue(() => y + (1 - there.value) * rise, [y]);
+  // Skia takes "no blur" to mean no filter, but not "almost none".
+  const haze = useDerivedValue(() => ((1 - there.value) * blur > 0.05 ? (1 - there.value) * blur : 0));
+
+  return (
+    <SkiaText font={font} text={text} x={x} y={at} color={color} opacity={there}>
+      <BlurMask blur={haze} style="normal" respectCTM />
+    </SkiaText>
+  );
+}
+
+const styles = StyleSheet.create({
+  fill: { flex: 1 },
+  buttonRow: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
+  // The website's pill button.
+  button: { minHeight: 52, borderRadius: 26, paddingHorizontal: 32, justifyContent: 'center' },
+  buttonText: { fontFamily: 'InstrumentSans_600SemiBold', fontSize: 16, letterSpacing: -0.1, includeFontPadding: false },
+});
