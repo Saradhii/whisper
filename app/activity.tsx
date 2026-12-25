@@ -1,16 +1,17 @@
 // What the last messages cost, step by step: how long the model took to read
 // and to answer, which tools ran, and whether the GPU is in use. Kept in
 // memory only (src/engine/trace.ts).
-import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
-import { router } from 'expo-router';
 import { useSyncExternalStore } from 'react';
-import { FlatList, StyleSheet, Text, View } from 'react-native';
+import { FlatList, StyleSheet, Text } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { TraceStep } from '@/src/engine/assistant';
 import * as Trace from '@/src/engine/trace';
-import { Touchable, useTheme, useThemedStyles, type Colors } from '@/src/theme';
+import { mono, Touchable, type, useTheme, useThemedStyles, type Colors } from '@/src/theme';
+import { Card } from '@/src/ui/Card';
+import { Icon } from '@/src/ui/Icon';
+import { GUTTER, Screen } from '@/src/ui/Screen';
 
 const seconds = (ms: number): string => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
 
@@ -47,43 +48,38 @@ export default function ActivityScreen() {
   const entries = useSyncExternalStore(Trace.subscribe, Trace.list);
 
   return (
-    <View style={[styles.root, { paddingTop: insets.top }]}>
-      <View style={styles.header}>
-        <Touchable style={styles.backRow} onPress={() => router.back()} hitSlop={12}>
-          <Ionicons name="chevron-back" size={18} color={colors.primary} />
-          <Text style={styles.back}>Settings</Text>
-        </Touchable>
-        <View style={styles.titleRow}>
-          <Text style={styles.title}>Activity & speed</Text>
-          <View style={styles.actions}>
+    <Screen
+      title="Activity and speed"
+      subtitle="Since the app was opened. Never saved."
+      actions={
+        entries.length > 0 ? (
+          <>
             <Touchable
+              style={styles.action}
               onPress={() => void Clipboard.setStringAsync(entries.map(asText).join('\n\n'))}
-              hitSlop={10}
               accessibilityRole="button"
               accessibilityLabel="Copy activity">
-              <Ionicons name="copy-outline" size={19} color={colors.icon} />
+              <Icon name="copy" size={20} color={colors.ink2} />
             </Touchable>
-            <Touchable onPress={Trace.clear} hitSlop={10} accessibilityRole="button" accessibilityLabel="Clear activity">
-              <Ionicons name="trash-outline" size={19} color={colors.icon} />
+            <Touchable style={styles.action} onPress={Trace.clear} accessibilityRole="button" accessibilityLabel="Clear activity">
+              <Icon name="trash-2" size={20} color={colors.ink2} />
             </Touchable>
-          </View>
-        </View>
-        <Text style={styles.subtitle}>Since the app was opened. Never saved.</Text>
-      </View>
-
+          </>
+        ) : null
+      }>
       <FlatList
         data={entries}
         keyExtractor={(e) => String(e.id)}
         contentContainerStyle={[styles.list, { paddingBottom: insets.bottom + 24 }]}
         ListEmptyComponent={<Text style={styles.empty}>Nothing yet. Send a message first.</Text>}
         renderItem={({ item }) => (
-          <View style={styles.card}>
-            <Text style={styles.cardTitle} numberOfLines={2}>
+          <Card style={styles.card}>
+            <Text style={styles.title} numberOfLines={2}>
               {item.title}
             </Text>
             {item.totalMs !== undefined ? (
               <Text style={styles.time}>
-                {item.firstMs !== undefined ? `first word ${seconds(item.firstMs)} · ` : ''}
+                {item.firstMs !== undefined ? `First word ${seconds(item.firstMs)} · ` : ''}
                 {seconds(item.totalMs)} in all
               </Text>
             ) : null}
@@ -94,33 +90,22 @@ export default function ActivityScreen() {
                 {describeStep(s)}
               </Text>
             ))}
-          </View>
+          </Card>
         )}
       />
-    </View>
+    </Screen>
   );
 }
 
 const createStyles = (colors: Colors) =>
   StyleSheet.create({
-    root: { flex: 1, backgroundColor: colors.bg },
-    header: {
-      paddingHorizontal: 16,
-      paddingVertical: 12,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: colors.border,
-    },
-    backRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 4 },
-    back: { color: colors.primary, fontSize: 15 },
-    titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-    title: { color: colors.text, fontSize: 18, fontWeight: '700' },
-    subtitle: { color: colors.textSecondary, fontSize: 12, marginTop: 2 },
-    actions: { flexDirection: 'row', gap: 18 },
-    list: { padding: 12, gap: 10 },
-    empty: { color: colors.textSecondary, textAlign: 'center', marginTop: 40 },
-    card: { backgroundColor: colors.surface, borderRadius: 14, padding: 14, gap: 6 },
-    cardTitle: { color: colors.text, fontSize: 14.5, fontWeight: '600' },
-    time: { color: colors.primary, fontSize: 12.5, fontWeight: '600' },
-    error: { color: colors.danger, fontSize: 13 },
-    step: { color: colors.textSecondary, fontSize: 12.5, lineHeight: 18 },
+    action: { width: 46, height: 48, alignItems: 'center', justifyContent: 'center' },
+    list: { paddingHorizontal: GUTTER, paddingTop: 4, gap: 12 },
+    empty: { ...type.note, color: colors.ink3, marginHorizontal: 4, marginTop: 8 },
+    card: { padding: 16, gap: 6 },
+    title: { ...type.heading, color: colors.ink, fontSize: 16 },
+    time: { ...type.ui, color: colors.deep },
+    error: { ...type.meta, color: colors.danger },
+    // What the machine did, in the machine's own type.
+    step: { ...mono, color: colors.ink2, fontSize: 12, lineHeight: 18 },
   });

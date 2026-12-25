@@ -152,7 +152,7 @@ def main():
     # The model can take a while; the chat shell should render well before it.
     xml = dump()
     check("chat screen rendered", "Ask anything" in xml)
-    check("header shows a model", bool(re.search(r'text="[^"]*(on this phone|getting the model ready)[^"]*"', xml)))
+    check("header shows a model", bool(re.search(r'text="[^"]*(On this phone|Getting ready)[^"]*"', xml)))
 
     say("one full turn (this needs a downloaded model; may take minutes)")
     xml = goto_chat()

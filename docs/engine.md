@@ -57,7 +57,7 @@ for small talk and no snapshot on disk any more.
 | `src/engine/tools.ts` | the tools: what the model is told, what is checked, what is said |
 | `src/engine/device.ts` | the tools: what they do on the phone |
 | `src/engine/runtime.ts` | the one assistant of the app, and when it is in memory |
-| `src/engine/trace.ts` | what the last turns cost (Settings, Activity & speed) |
+| `src/engine/trace.ts` | what the last turns cost (Settings, Activity and speed) |
 
 To add a tool: an entry in `TOOLS` (`tools.ts`), a function in `device.ts`, a
 request in `testing/scenarios.ts`.
@@ -119,7 +119,7 @@ location, a needless web search.
 The emulator in CI is for whether things work, not for how fast: its processor
 has neither AVX2 nor FMA, and a turn takes 5 to 8 seconds there.
 
-On a real phone, Settings, Activity & speed shows the time to the first word and
+On a real phone, Settings, Activity and speed shows the time to the first word and
 the tokens per second of each turn. The same lines are in the system log:
 
 ```sh

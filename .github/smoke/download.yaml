@@ -28,14 +28,14 @@ appId: com.whisper.app
     timeout: 30000
 - takeScreenshot: 02-models
 - tapOn: "Download Gemma 4 E2B"
-# The app confirms a multi-GB download. android:id/button1 is the dialog's
-# positive button; matching the text would also hit the rows' "Download".
+# The app confirms a multi-GB download. The id is that of
+# its first button; matching the text would also hit the rows' "Download".
 - extendedWaitUntil:
     visible:
-      id: "android:id/button1"
+      id: "dialog-confirm"
     timeout: 10000
 - tapOn:
-    id: "android:id/button1"
+    id: "dialog-confirm"
 - extendedWaitUntil:
     visible: "__never_present__"
     timeout: 5000

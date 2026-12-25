@@ -22,7 +22,7 @@ appId: com.whisper.app
     timeout: 60000
 - takeScreenshot: 05-getting-ready
 - extendedWaitUntil:
-    visible: ".* on this phone"
+    visible: "On this phone"
     timeout: 900000
 - takeScreenshot: 06-ready
 - runFlow: { file: say.yaml, env: { MESSAGE: "Hi", SHOT: "10-hi" } }
@@ -49,7 +49,7 @@ appId: com.whisper.app
     commands:
       - tapOn: "Wait"
 - extendedWaitUntil:
-    visible: ".* on this phone"
+    visible: "On this phone"
     timeout: 300000
 - takeScreenshot: 20-relaunched
 - runFlow: { file: say.yaml, env: { MESSAGE: "Which mountain did I ask you about?", SHOT: "21-remembers" } }
@@ -58,7 +58,7 @@ appId: com.whisper.app
 - tapOn: "Menu: chats, settings and models"
 - tapOn: "Start a new chat"
 - extendedWaitUntil:
-    visible: "Private AI on your phone"
+    visible: "Say what you want."
     timeout: 10000
 - runFlow: { file: say.yaml, env: { MESSAGE: "My favourite colour is teal", SHOT: "22-new-chat" } }
 - runFlow: { file: say.yaml, env: { MESSAGE: "Which mountain did I ask you about?", SHOT: "23-new-chat-clean" } }
@@ -75,6 +75,6 @@ appId: com.whisper.app
 # What the steps cost, on the app's own screen.
 - openLink: whisper://activity
 - extendedWaitUntil:
-    visible: "Activity & speed"
+    visible: "Activity and speed"
     timeout: 15000
 - takeScreenshot: 30-activity

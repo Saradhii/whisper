@@ -18,7 +18,7 @@ appId: com.whisper.app
     visible: ".*/s · .* left"
     timeout: 30000
 - takeScreenshot: resumed
-- tapOn: "Chat"
+- tapOn: "Back"
 - extendedWaitUntil:
     visible: ".*is on its way.*"
     timeout: 10000

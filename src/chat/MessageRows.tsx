@@ -1,68 +1,66 @@
 // The transcript's row components: the user's bubble, the assistant's reply,
 // tool chips, confirmation cards and error rows.
 //
-// The look follows a texting app rather than a dashboard. The user's turns are
-// a neutral bubble on the right; the assistant's replies are plain text on the
-// page, full width, with no bubble at all — the reply is the content, and a
-// second filled shape in a second colour is what made the old transcript read
-// as two unrelated themes. Machinery (tool chips) is quieter still:
-// one muted line each, so a turn with three tool calls stacks into three short
-// lines instead of three pills.
+// The user's turns are a bubble on the right; the assistant's replies are plain
+// text on the page, full width, with no bubble at all: the reply is the content.
+// Machinery (tool chips) is quieter still: one muted line each, so a turn with
+// three tool calls stacks into three short lines instead of three pills.
 //
 // Every row is memoized on primitive props, so while the trailing reply
 // streams (a token flush every 33 ms) none of the settled rows re-render.
 // Callbacks passed in must be stable for that to hold — see app/index.tsx.
 import * as Clipboard from 'expo-clipboard';
-import { type ComponentProps, memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 import Markdown from 'react-native-markdown-display';
 
-import { Ionicons } from '@expo/vector-icons';
-
 import type { ToolName } from '@/src/engine/tools';
-import { Touchable, useTheme, useThemedStyles, type Colors } from '@/src/theme';
+import { italic, radius, semibold, Touchable, type, useTheme, useThemedStyles, type Colors } from '@/src/theme';
+import { Button } from '@/src/ui/Button';
+import { TurningFlower } from '@/src/ui/Flower';
+import { Icon, type IconName } from '@/src/ui/Icon';
 
-import { ChatOrb, CHIP_ORB } from './ChatOrb';
+import { splitLabel } from './labels';
+import { createMarkdownStyles } from './markdownStyles';
 import type { ToolStatus } from './rows';
+import { StreamingAnswer } from './StreamingAnswer';
 import { splitThinking } from './thinking';
 import { formatClock, replyMeta } from './timing';
 
-// Per-tool glyph (bundled Ionicons — no download), so "Read calendar" shows a calendar, "Set alarm" a clock,
-// and so on.
-type IoniconName = ComponentProps<typeof Ionicons>['name'];
-const TOOL_ICONS: Record<ToolName, IoniconName> = {
-  create_event: 'calendar-outline',
-  list_events: 'calendar-outline',
-  set_reminder: 'notifications-outline',
-  set_alarm: 'alarm-outline',
-  find_contact: 'people-outline',
-  call: 'call-outline',
-  send_sms: 'chatbubble-ellipses-outline',
-  send_email: 'mail-outline',
-  open_maps: 'map-outline',
-  open_url: 'open-outline',
-  web_search: 'search-outline',
-  read_page: 'globe-outline',
-  get_battery: 'battery-half-outline',
-  read_clipboard: 'clipboard-outline',
-  copy_text: 'clipboard-outline',
-  set_brightness: 'sunny-outline',
-  set_torch: 'flashlight-outline',
-  get_location: 'location-outline',
-  find_media: 'images-outline',
+// Each tool's own sign, so "Read calendar" shows a calendar, "Set alarm" a clock, and so on.
+const TOOL_ICONS: Record<ToolName, IconName> = {
+  create_event: 'calendar-days',
+  list_events: 'calendar-days',
+  set_reminder: 'bell',
+  set_alarm: 'alarm-clock',
+  find_contact: 'contact',
+  call: 'phone',
+  send_sms: 'message-circle',
+  send_email: 'mail',
+  open_maps: 'map',
+  open_url: 'external-link',
+  web_search: 'search',
+  read_page: 'globe',
+  get_battery: 'battery-medium',
+  read_clipboard: 'clipboard',
+  copy_text: 'clipboard',
+  set_brightness: 'sun',
+  set_torch: 'flashlight',
+  get_location: 'map-pin',
+  find_media: 'images',
 };
 // Saved chats can hold tools that no longer exist.
-const toolIcon = (name: string): IoniconName => TOOL_ICONS[name as ToolName] ?? 'construct-outline';
+const toolIcon = (name: string): IconName => TOOL_ICONS[name as ToolName] ?? 'wrench';
+
+/** The tool's sign, and the flower that takes its place while it runs: one size, so the line keeps its height. */
+const GLYPH = 18;
 
 /**
  * Tool activity, as one muted line: glyph + label.
  *
- * The glyph is the TOOL while things went fine and the STATUS when they did
- * not. A green check on every successful chip was the loudest colour in the
- * transcript for the least interesting outcome; success is the default and
- * needs no badge, while a failure or denial still swaps the glyph and adds a
- * word so it cannot be missed. A running tool shows the orb in the glyph's
- * slot, at the glyph's size, so the line keeps its height when it settles.
+ * While it runs the flower turns in the glyph's place. Done, the glyph is the
+ * TOOL and a small green tick follows the words. A failure or a denial swaps the
+ * glyph and adds a word, so that neither rests on colour alone.
  */
 export const ToolChip = memo(function ToolChip({
   name,
@@ -84,14 +82,12 @@ export const ToolChip = memo(function ToolChip({
       accessibilityLabel={`${label}${suffix || (status === 'running' ? ' · running' : ' · done')}`}>
       <View style={styles.toolGlyph}>
         {status === 'running' ? (
-          <ChatOrb phase={{ kind: 'tool', name }} size={CHIP_ORB} />
+          <TurningFlower size={GLYPH} />
         ) : (
-          <Ionicons
-            name={
-              failed ? 'alert-circle-outline' : denied ? 'remove-circle-outline' : toolIcon(name)
-            }
-            size={15}
-            color={failed ? colors.danger : colors.textFaint}
+          <Icon
+            name={failed ? 'circle-alert' : denied ? 'circle-minus' : toolIcon(name)}
+            size={16}
+            color={failed ? colors.danger : colors.ink3}
           />
         )}
       </View>
@@ -99,6 +95,7 @@ export const ToolChip = memo(function ToolChip({
         {label}
         {suffix}
       </Text>
+      {status === 'done' ? <Icon name="check" size={15} color={colors.green} /> : null}
     </View>
   );
 });
@@ -120,27 +117,21 @@ export const ConfirmCard = memo(function ConfirmCard({
 }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const [what, detail] = splitLabel(label);
   return (
     <View style={styles.confirmCard}>
       <View style={styles.confirmHead}>
-        <Ionicons name={toolIcon(name)} size={18} color={colors.primary} />
-        <Text style={styles.confirmLabel}>{label}</Text>
+        <View style={styles.confirmTile}>
+          <Icon name={toolIcon(name)} size={20} color={colors.deep} />
+        </View>
+        <View style={styles.confirmWords}>
+          <Text style={styles.confirmWhat}>{what}</Text>
+          {detail ? <Text style={styles.confirmDetail}>{detail}</Text> : null}
+        </View>
       </View>
       <View style={styles.confirmActions}>
-        <Touchable
-          style={[styles.confirmBtn, styles.confirmDeny]}
-          onPress={() => onAnswer(id, false)}
-          accessibilityRole="button"
-          accessibilityLabel={`Deny: ${label}`}>
-          <Text style={styles.confirmDenyText}>Deny</Text>
-        </Touchable>
-        <Touchable
-          style={[styles.confirmBtn, styles.confirmAllow]}
-          onPress={() => onAnswer(id, true)}
-          accessibilityRole="button"
-          accessibilityLabel={`Allow: ${label}`}>
-          <Text style={styles.confirmAllowText}>Allow</Text>
-        </Touchable>
+        <Button label="Deny" kind="quiet" onPress={() => onAnswer(id, false)} accessibilityLabel={`Deny: ${label}`} />
+        <Button label="Allow" onPress={() => onAnswer(id, true)} accessibilityLabel={`Allow: ${label}`} />
       </View>
     </View>
   );
@@ -186,7 +177,9 @@ export const ErrorBubble = memo(function ErrorBubble({
   return (
     <View style={styles.reply}>
       <View style={styles.errorRow}>
-        <Ionicons name="alert-circle-outline" size={16} color={colors.danger} style={styles.errorIcon} />
+        <View style={styles.errorIcon}>
+          <Icon name="circle-alert" size={17} color={colors.danger} />
+        </View>
         <Text style={styles.errorText}>{content}</Text>
       </View>
       {meta ? <Text style={[styles.replyMeta, styles.errorMeta]}>{meta}</Text> : null}
@@ -204,7 +197,7 @@ function ActionIcon({
   label,
   onPress,
 }: {
-  icon: IoniconName;
+  icon: IconName;
   label: string;
   onPress: () => void;
 }) {
@@ -217,7 +210,7 @@ function ActionIcon({
       hitSlop={6}
       accessibilityRole="button"
       accessibilityLabel={label}>
-      <Ionicons name={icon} size={17} color={colors.icon} />
+      <Icon name={icon} size={17} color={colors.ink3} />
     </Touchable>
   );
 }
@@ -234,7 +227,7 @@ function CopyAction({ text }: { text: string }) {
   );
   return (
     <ActionIcon
-      icon={copied ? 'checkmark' : 'copy-outline'}
+      icon={copied ? 'check' : 'copy'}
       label={copied ? 'Copied' : 'Copy reply'}
       onPress={() => {
         void Clipboard.setStringAsync(text);
@@ -256,8 +249,8 @@ function CopyAction({ text }: { text: string }) {
  * part of the answer. Older replies keep only their timing; their copy/share/
  * read-aloud stays on long-press.
  *
- * While `streaming`, the answer is plain <Text> — markdown is parsed once, when
- * the turn settles, instead of re-parsing the whole growing string per frame.
+ * While `streaming`, only what is finished is drawn as markdown, each block
+ * once, instead of re-parsing the whole growing string per frame.
  */
 export const AssistantMessage = memo(function AssistantMessage({
   content,
@@ -305,11 +298,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           accessibilityState={{ expanded: showThoughts }}
           accessibilityLabel="Model reasoning">
           {!stillThinking ? (
-            <Ionicons
-              name={showThoughts ? 'chevron-down' : 'chevron-forward'}
-              size={13}
-              color={colors.textSecondary}
-            />
+            <Icon name={showThoughts ? 'chevron-down' : 'chevron-right'} size={14} color={colors.ink2} />
           ) : null}
           <Text style={styles.thoughtsLabel}>{stillThinking ? 'Thinking…' : 'Thoughts'}</Text>
         </Touchable>
@@ -319,7 +308,7 @@ export const AssistantMessage = memo(function AssistantMessage({
       ) : null}
       {answer ? (
         streaming ? (
-          <Text style={styles.replyText}>{answer}</Text>
+          <StreamingAnswer text={answer} />
         ) : (
           <Markdown style={markdownStyles}>{answer}</Markdown>
         )
@@ -331,13 +320,13 @@ export const AssistantMessage = memo(function AssistantMessage({
           <CopyAction text={answer} />
           {onSpeak ? (
             <ActionIcon
-              icon="volume-medium-outline"
+              icon="volume-2"
               label="Read reply aloud"
               onPress={() => onSpeak(answer)}
             />
           ) : null}
           {onRegenerate ? (
-            <ActionIcon icon="refresh-outline" label="Retry" onPress={onRegenerate} />
+            <ActionIcon icon="rotate-cw" label="Retry" onPress={onRegenerate} />
           ) : null}
           {meta ? (
             <Text style={[styles.replyMeta, styles.actionMeta]} numberOfLines={1}>
@@ -352,48 +341,38 @@ export const AssistantMessage = memo(function AssistantMessage({
   );
 });
 
-/** Shared type scale for the reply: 16px at ~1.45 line height, the size and
- *  rhythm of a reading app rather than a chat widget. */
-const REPLY_SIZE = 16;
-const REPLY_LINE = 23;
-
 const createStyles = (colors: Colors) =>
   StyleSheet.create({
     // --- user ---
-    userWrap: { alignSelf: 'stretch', alignItems: 'flex-end', marginTop: 14 },
+    userWrap: { alignSelf: 'stretch', alignItems: 'flex-end', marginTop: 18 },
     userBubble: {
       maxWidth: '85%',
       backgroundColor: colors.bubble,
       borderRadius: 20,
+      borderBottomRightRadius: 6,
       paddingHorizontal: 15,
       paddingVertical: 10,
     },
-    userText: { color: colors.text, fontSize: REPLY_SIZE, lineHeight: 22 },
-    userMeta: { color: colors.textFaint, fontSize: 11.5, marginTop: 4, marginRight: 6 },
-    bubbleImage: { width: 200, height: 200, borderRadius: 12, marginBottom: 6, resizeMode: 'cover' },
+    userText: { ...type.body, color: colors.ink, lineHeight: 22 },
+    userMeta: { ...type.meta, color: colors.ink3, fontSize: 12, marginTop: 4, marginRight: 6 },
+    bubbleImage: { width: 200, height: 200, borderRadius: radius.md, marginBottom: 6, resizeMode: 'cover' },
 
     // --- assistant ---
     reply: { alignSelf: 'stretch', marginTop: 10, paddingHorizontal: 2 },
-    replyText: { color: colors.text, fontSize: REPLY_SIZE, lineHeight: REPLY_LINE },
+    replyText: { ...type.body, color: colors.ink },
     // No top margin: a settled reply is markdown, whose last paragraph already
     // carries its bottom margin. Plain-text rows (errors) add their own.
-    replyMeta: { color: colors.textFaint, fontSize: 12 },
+    replyMeta: { ...type.meta, color: colors.ink3, fontSize: 12.5 },
     errorMeta: { marginTop: 6 },
     actionRow: { flexDirection: 'row', alignItems: 'center', marginTop: -4, marginLeft: -7 },
-    actionBtn: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
+    actionBtn: { width: 34, height: 32, alignItems: 'center', justifyContent: 'center' },
     actionMeta: { marginLeft: 6, flexShrink: 1 },
-    thoughtsToggle: { flexDirection: 'row', alignItems: 'center', gap: 4, marginBottom: 4 },
-    thoughtsLabel: { color: colors.textSecondary, fontSize: 13, fontWeight: '600' },
-    thoughtsText: {
-      color: colors.textFaint,
-      fontSize: 14,
-      lineHeight: 20,
-      fontStyle: 'italic',
-      marginBottom: 8,
-    },
-    errorRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+    thoughtsToggle: { flexDirection: 'row', alignItems: 'center', gap: 5, marginBottom: 4 },
+    thoughtsLabel: { ...type.ui, color: colors.ink2 },
+    thoughtsText: { ...type.note, ...italic, color: colors.ink3, marginBottom: 8 },
+    errorRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 9 },
     errorIcon: { marginTop: 3 },
-    errorText: { color: colors.danger, fontSize: 15, lineHeight: 22, flex: 1 },
+    errorText: { ...type.body, color: colors.danger, fontSize: 15, lineHeight: 22, flex: 1 },
 
     // --- machinery ---
     // One muted line, no surface: it sits in the reply column but must never
@@ -402,92 +381,42 @@ const createStyles = (colors: Colors) =>
     toolChip: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 7,
+      gap: 8,
       alignSelf: 'stretch',
       marginTop: 4,
-      paddingHorizontal: 2,
-      minHeight: 22,
+      paddingHorizontal: 1,
+      minHeight: 24,
     },
-    toolGlyph: { width: CHIP_ORB, height: CHIP_ORB, alignItems: 'center', justifyContent: 'center' },
-    toolChipText: { color: colors.textSecondary, fontSize: 13.5, flexShrink: 1 },
+    toolGlyph: { width: GLYPH, height: GLYPH, alignItems: 'center', justifyContent: 'center' },
+    toolChipText: { ...type.ui, color: colors.ink3, flexShrink: 1 },
     toolChipFailed: { color: colors.danger },
 
-    // Confirmation card: a real surface with actions, not a chip — it is the
+    // Confirmation card: a real surface with actions, not a chip. It is the
     // one row in the transcript that blocks the turn on the user.
     confirmCard: {
       alignSelf: 'flex-start',
-      maxWidth: '90%',
-      marginTop: 10,
-      backgroundColor: colors.surface,
-      borderRadius: 16,
+      width: '92%',
+      maxWidth: 420,
+      marginTop: 12,
+      backgroundColor: colors.sheet,
+      borderRadius: radius.lg,
       borderWidth: 1,
-      borderColor: colors.borderStrong,
-      paddingHorizontal: 14,
-      paddingVertical: 12,
-      gap: 12,
+      borderColor: colors.line,
+      boxShadow: colors.lift,
+      padding: 14,
+      gap: 14,
     },
-    confirmHead: { flexDirection: 'row', alignItems: 'center', gap: 9 },
-    confirmLabel: { color: colors.text, fontSize: 14.5, lineHeight: 20, flexShrink: 1 },
+    confirmHead: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    confirmTile: {
+      width: 38,
+      height: 38,
+      borderRadius: radius.md,
+      backgroundColor: colors.soft,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    confirmWords: { flex: 1 },
+    confirmWhat: { ...type.row, ...semibold, color: colors.ink },
+    confirmDetail: { ...type.meta, color: colors.ink3, marginTop: 1 },
     confirmActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 8 },
-    confirmBtn: { borderRadius: 999, paddingHorizontal: 18, paddingVertical: 9 },
-    confirmDeny: { backgroundColor: colors.surfaceSunken },
-    confirmDenyText: { color: colors.textSecondary, fontSize: 13.5, fontWeight: '600' },
-    confirmAllow: { backgroundColor: colors.primary },
-    confirmAllowText: { color: colors.onPrimary, fontSize: 13.5, fontWeight: '600' },
   });
-
-// Markdown theme for assistant answers. Neutral throughout: inline code and
-// quotes used to be inked in the brand red, which put a third colour into
-// ordinary prose. Links keep primary — they are the one thing in a reply you tap.
-const createMarkdownStyles = (colors: Colors) => ({
-  body: { color: colors.text, fontSize: REPLY_SIZE, lineHeight: REPLY_LINE },
-  paragraph: { marginTop: 0, marginBottom: 10 },
-  strong: { fontWeight: '700' as const },
-  heading1: { fontSize: 21, lineHeight: 28, fontWeight: '700' as const, marginTop: 4, marginBottom: 6 },
-  heading2: { fontSize: 18.5, lineHeight: 25, fontWeight: '700' as const, marginTop: 4, marginBottom: 6 },
-  heading3: { fontSize: 16.5, lineHeight: 23, fontWeight: '700' as const, marginTop: 2, marginBottom: 4 },
-  bullet_list: { marginBottom: 10 },
-  ordered_list: { marginBottom: 10 },
-  list_item: { marginBottom: 4 },
-  code_inline: {
-    backgroundColor: colors.surfaceSunken,
-    color: colors.text,
-    // The library's default draws a grey box around inline code; on dark it
-    // read as a text field. The sunken fill alone marks it.
-    borderWidth: 0,
-    borderRadius: 4,
-    paddingHorizontal: 4,
-    fontSize: 14,
-  },
-  code_block: {
-    backgroundColor: colors.surfaceSunken,
-    color: colors.text,
-    borderColor: colors.border,
-    borderRadius: 10,
-    padding: 12,
-    fontSize: 13.5,
-    marginBottom: 10,
-  },
-  fence: {
-    backgroundColor: colors.surfaceSunken,
-    color: colors.text,
-    borderColor: colors.border,
-    borderRadius: 10,
-    padding: 12,
-    fontSize: 13.5,
-    marginBottom: 10,
-  },
-  blockquote: {
-    backgroundColor: 'transparent',
-    borderColor: colors.border,
-    borderLeftWidth: 3,
-    paddingHorizontal: 12,
-    marginLeft: 0,
-    marginBottom: 10,
-  },
-  link: { color: colors.primary },
-  hr: { backgroundColor: colors.border, marginVertical: 12 },
-  table: { borderColor: colors.border, marginBottom: 10 },
-  th: { padding: 6 },
-  td: { padding: 6 },
-});

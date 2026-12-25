@@ -1,21 +1,23 @@
 // Voice (text-to-speech) settings: enable spoken replies, auto-speak toggle,
 // and a voice picker where each Kokoro voice can be previewed with a fixed
 // sample line before selecting. The Kokoro model downloads on first preview/use.
-import { Ionicons } from '@expo/vector-icons';
-import { router } from 'expo-router';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   FlatList,
   StyleSheet,
-  Switch,
   Text,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Touchable, useTheme, useThemedStyles, type Colors } from '@/src/theme';
+import { radius, semibold, Touchable, type, useTheme, useThemedStyles, type Colors } from '@/src/theme';
+import { Button } from '@/src/ui/Button';
+import { Card, InUse, Progress, Rule } from '@/src/ui/Card';
+import { tell } from '@/src/ui/Dialog';
+import { Icon } from '@/src/ui/Icon';
+import { GUTTER, Screen } from '@/src/ui/Screen';
+import { SwitchRow } from '@/src/ui/SwitchRow';
 import * as Tts from '@/src/voice/tts/TtsService';
 import * as TtsStore from '@/src/voice/tts/TtsStore';
 import { PREVIEW_TEXT, VOICES, type Voice } from '@/src/voice/tts/voices';
@@ -47,180 +49,113 @@ export default function VoiceSettings() {
       await Tts.speak(PREVIEW_TEXT, voice.sid);
     } catch (e) {
       setDownloadPct(null);
-      Alert.alert('Voice preview failed', e instanceof Error ? e.message : String(e));
+      tell('The voice did not play', e instanceof Error ? e.message : String(e));
     } finally {
       setPreviewing(null);
     }
   };
 
   return (
-    <View style={[styles.root, { paddingTop: insets.top }]}>
-      <View style={styles.header}>
-        <Touchable style={styles.backRow} onPress={() => router.back()} hitSlop={12}>
-          <Ionicons name="chevron-back" size={18} color={colors.primary} />
-          <Text style={styles.back}>Settings</Text>
-        </Touchable>
-        <Text style={styles.title}>Voice</Text>
-        <Text style={styles.subtitle}>Spoken replies · on-device · offline</Text>
-      </View>
-
+    <Screen title="Voice and speech" subtitle="Spoken on this phone, without internet.">
       <FlatList
         data={settings.enabled ? VOICES : []}
         keyExtractor={(v) => String(v.sid)}
-        contentContainerStyle={[styles.listContent, { paddingBottom: insets.bottom + 24 }]}
+        contentContainerStyle={[styles.list, { paddingBottom: insets.bottom + 24 }]}
         ListHeaderComponent={
-          <View style={styles.card}>
-            <Row
-              label="Speak replies"
-              hint="Adds a speaker button to assistant messages."
-              value={settings.enabled}
-              onValueChange={TtsStore.setEnabled}
-            />
-            {settings.enabled ? (
-              <Row
-                label="Auto-speak"
-                hint="Read every reply aloud automatically."
-                value={settings.autoSpeak}
-                onValueChange={TtsStore.setAutoSpeak}
+          <>
+            <Card>
+              <SwitchRow
+                label="Speak replies"
+                hint="Adds a speaker button under the newest reply."
+                value={settings.enabled}
+                onChange={TtsStore.setEnabled}
               />
-            ) : null}
+              {settings.enabled ? (
+                <>
+                  <Rule inset={16} />
+                  <SwitchRow
+                    label="Read every reply aloud"
+                    hint="As soon as it is finished."
+                    value={settings.autoSpeak}
+                    onChange={TtsStore.setAutoSpeak}
+                  />
+                </>
+              ) : null}
+            </Card>
             {settings.enabled && downloadPct != null ? (
-              <Text style={styles.downloading}>
-                Downloading voice model… {Math.round(downloadPct * 100)}%
-              </Text>
+              <View style={styles.download}>
+                <Text style={styles.downloadText}>Getting the voices: {Math.round(downloadPct * 100)}%</Text>
+                <Progress value={downloadPct} />
+              </View>
             ) : null}
-          </View>
+            {settings.enabled ? <Text style={styles.section}>Voices</Text> : null}
+          </>
         }
-        renderItem={({ item }) => {
-          const active = settings.voiceSid === item.sid;
-          const busy = previewing === item.sid;
+        renderItem={({ item, index }) => {
+          const chosen = settings.voiceSid === item.sid;
+          const playing = previewing === item.sid;
           return (
-            <View style={[styles.voiceRow, active && styles.voiceRowActive]}>
+            // One card, drawn row by row so that the list stays a list.
+            <View style={[styles.voice, index === 0 && styles.first, index === VOICES.length - 1 && styles.last]}>
               <Touchable
-                style={styles.playBtn}
+                style={[styles.play, playing && styles.playing]}
                 onPress={() => preview(item)}
-                disabled={previewing != null}>
-                {busy ? (
-                  <ActivityIndicator size="small" color={colors.accent} />
+                disabled={previewing != null}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel={`Play ${item.name}`}>
+                {playing ? (
+                  <ActivityIndicator size="small" color={colors.deep} />
                 ) : (
-                  <Ionicons name="play-outline" size={18} color={colors.accent} />
+                  <Icon name="play" size={16} color={colors.ink} />
                 )}
               </Touchable>
-              <View style={styles.flex}>
-                <Text style={styles.voiceName}>{item.name}</Text>
-                <Text style={styles.voiceDesc}>{item.description}</Text>
+              <View style={styles.words}>
+                <Text style={styles.name}>{item.name}</Text>
+                <Text style={styles.about}>{item.description}</Text>
               </View>
-              {active ? (
-                <View style={[styles.voiceAction, styles.voiceActionOn]}>
-                  <Ionicons name="checkmark" size={14} color={colors.primary} />
-                  <Text style={styles.voiceActionOnText}>Selected</Text>
-                </View>
+              {chosen ? (
+                <InUse />
               ) : (
-                <Touchable
-                  style={styles.voiceAction}
+                <Button
+                  label="Use"
+                  kind="quiet"
                   onPress={() => TtsStore.setVoice(item.sid)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Use the ${item.name} voice`}>
-                  <Text style={styles.voiceActionText}>Use</Text>
-                </Touchable>
+                  accessibilityLabel={`Use the ${item.name} voice`}
+                />
               )}
             </View>
           );
         }}
       />
-    </View>
-  );
-}
-
-function Row({
-  label,
-  hint,
-  value,
-  onValueChange,
-}: {
-  label: string;
-  hint: string;
-  value: boolean;
-  onValueChange: (v: boolean) => void;
-}) {
-  const { colors } = useTheme();
-  const styles = useThemedStyles(createStyles);
-  return (
-    <View style={styles.settingRow}>
-      <View style={styles.flex}>
-        <Text style={styles.settingLabel}>{label}</Text>
-        <Text style={styles.settingHint}>{hint}</Text>
-      </View>
-      <Switch
-        value={value}
-        onValueChange={onValueChange}
-        trackColor={{ true: colors.primary, false: colors.border }}
-        thumbColor={colors.switchThumb}
-      />
-    </View>
+    </Screen>
   );
 }
 
 const createStyles = (colors: Colors) =>
   StyleSheet.create({
-    root: { flex: 1, backgroundColor: colors.bg },
-    flex: { flex: 1 },
-    header: {
-      paddingHorizontal: 16,
-      paddingVertical: 12,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: colors.border,
-    },
-    backRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 4 },
-    back: { color: colors.primary, fontSize: 15 },
-    title: { color: colors.text, fontSize: 18, fontWeight: '700' },
-    subtitle: { color: colors.textSecondary, fontSize: 12, marginTop: 2 },
-    listContent: { padding: 12, gap: 10 },
-    card: { backgroundColor: colors.surface, borderRadius: 14, padding: 6 },
-    settingRow: { flexDirection: 'row', alignItems: 'center', padding: 10, gap: 12 },
-    settingLabel: { color: colors.text, fontSize: 15, fontWeight: '600' },
-    settingHint: { color: colors.textSecondary, fontSize: 12, marginTop: 2 },
-    downloading: { color: colors.textSecondary, fontSize: 12, paddingHorizontal: 10, paddingBottom: 8 },
-    voiceRow: {
+    list: { paddingHorizontal: GUTTER, paddingTop: 4 },
+    download: { gap: 8, marginTop: 16, marginHorizontal: 4 },
+    downloadText: { ...type.meta, color: colors.ink2 },
+    section: { ...type.ui, ...semibold, color: colors.ink2, marginLeft: 4, marginTop: 24, marginBottom: 9 },
+    voice: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 12,
-      backgroundColor: colors.surface,
-      borderRadius: 14,
-      padding: 12,
-      borderWidth: 1,
-      borderColor: 'transparent',
+      gap: 14,
+      minHeight: 66,
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+      backgroundColor: colors.sheet,
+      borderColor: colors.line,
+      borderLeftWidth: 1,
+      borderRightWidth: 1,
+      borderBottomWidth: 1,
     },
-    voiceRowActive: { borderColor: colors.primary },
-    playBtn: {
-      width: 40,
-      height: 40,
-      borderRadius: 20,
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: colors.bg,
-    },
-    voiceName: { color: colors.text, fontSize: 15, fontWeight: '600' },
-    voiceDesc: { color: colors.textSecondary, fontSize: 12, marginTop: 2 },
-    // One control column, one width. Before, the chosen voice showed the word
-    // SELECTED and the other nine showed a filled primary button — ten equally
-    // loud commit buttons stacked down the page, with a ragged right edge where
-    // the odd one out was text. Now both states are the same pill in the same
-    // slot: the selected one carries the color, the rest are outlines, and the
-    // eye can find the current voice in one pass.
-    voiceAction: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 4,
-      minWidth: 92,
-      height: 34,
-      paddingHorizontal: 12,
-      borderRadius: 17,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.border,
-    },
-    voiceActionText: { color: colors.text, fontWeight: '600', fontSize: 13 },
-    voiceActionOn: { backgroundColor: colors.primarySoft, borderColor: colors.primary },
-    voiceActionOnText: { color: colors.primary, fontWeight: '600', fontSize: 13 },
+    first: { borderTopWidth: 1, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg },
+    last: { borderBottomLeftRadius: radius.lg, borderBottomRightRadius: radius.lg },
+    play: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.well },
+    playing: { backgroundColor: colors.soft },
+    words: { flex: 1 },
+    name: { ...type.row, ...semibold, color: colors.ink },
+    about: { ...type.meta, color: colors.ink3 },
   });

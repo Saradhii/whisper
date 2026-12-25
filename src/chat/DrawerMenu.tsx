@@ -1,5 +1,5 @@
 // Left slide-in menu for the chat screen: "New chat" and the conversation
-// history at the top, Settings and Models pinned to the bottom.
+// history at the top, Models and Settings pinned to the bottom.
 //
 // Deliberately not @react-navigation/drawer — that pulls in
 // react-native-gesture-handler, a new native dependency and therefore a full
@@ -7,22 +7,19 @@
 // hosts the panel so it covers the status bar (the chat screen's root is
 // already inset by the safe area) and so Android's back button closes it via
 // onRequestClose.
-import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   AccessibilityInfo,
-  Alert,
-  FlatList,
   Modal,
   PanResponder,
+  SectionList,
   StyleSheet,
   Text,
   useWindowDimensions,
   View,
 } from 'react-native';
 import Animated, {
-  Easing,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
@@ -31,19 +28,15 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import * as ChatStore from '@/src/chat/store';
-import { Touchable, useTheme, useThemedStyles, type Colors } from '@/src/theme';
+import { duration, easeOut, medium, radius, semibold, Touchable, type, useTheme, useThemedStyles, type Colors } from '@/src/theme';
+import { Button } from '@/src/ui/Button';
+import { ask } from '@/src/ui/Dialog';
+import { Flower } from '@/src/ui/Flower';
+import { Icon, type IconName } from '@/src/ui/Icon';
 
-const OPEN_MS = 220;
-const CLOSE_MS = 180;
+import { byDay, when } from './history';
 
-function relativeTime(ts: number): string {
-  const s = Math.max(0, (Date.now() - ts) / 1000);
-  if (s < 60) return 'just now';
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  if (s < 7 * 86400) return `${Math.floor(s / 86400)}d ago`;
-  return new Date(ts).toLocaleDateString();
-}
+const CLOSE_MS = duration.quick;
 
 export default function DrawerMenu({
   open,
@@ -61,10 +54,10 @@ export default function DrawerMenu({
   const styles = useThemedStyles(createStyles);
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const panelWidth = Math.min(320, Math.round(width * 0.84));
+  const panelWidth = Math.min(330, Math.round(width * 0.84));
 
   useSyncExternalStore(ChatStore.subscribe, ChatStore.getVersion);
-  const conversations = ChatStore.list();
+  const sections = byDay(ChatStore.list(), new Date());
   const currentId = ChatStore.getCurrentId();
 
   // Stays mounted through the close animation so the panel can slide out
@@ -100,13 +93,13 @@ export default function DrawerMenu({
     if (!mounted) return;
     if (open) {
       progress.value = withTiming(1, {
-        duration: reduceMotion.current ? 0 : OPEN_MS,
-        easing: Easing.out(Easing.cubic),
+        duration: reduceMotion.current ? 0 : duration.base,
+        easing: easeOut,
       });
     } else {
       progress.value = withTiming(
         0,
-        { duration: reduceMotion.current ? 0 : CLOSE_MS, easing: Easing.in(Easing.cubic) },
+        { duration: reduceMotion.current ? 0 : CLOSE_MS },
         (finished) => {
           'worklet';
           if (finished) runOnJS(setMounted)(false);
@@ -181,19 +174,17 @@ export default function DrawerMenu({
   }, [onClose, onBeforeSwitch, currentId]);
 
   const confirmDelete = useCallback((id: string, title: string) => {
-    Alert.alert('Delete chat?', `“${title}” will be removed from this device.`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: () => {
-          // Deleting the conversation a turn is streaming into is a switch:
-          // the same leak, with the transcript about to be deleted outright.
-          if (id === ChatStore.getCurrentId()) onBeforeSwitch();
-          void ChatStore.remove(id);
-        },
-      },
-    ]);
+    const remove = () => {
+      // Deleting the conversation a turn is streaming into is a switch:
+      // the same leak, with the transcript about to be deleted outright.
+      if (id === ChatStore.getCurrentId()) onBeforeSwitch();
+      void ChatStore.remove(id);
+    };
+    ask({
+      title: 'Delete this chat?',
+      message: `“${title}” will be gone from this phone, and it is nowhere else.`,
+      choices: [{ label: 'Delete', kind: 'delete', onPress: remove }],
+    });
   }, [onBeforeSwitch]);
 
   if (!mounted) return null;
@@ -221,72 +212,66 @@ export default function DrawerMenu({
           {/* The responder lives on a plain View: touch-handler props are not
               reliably forwarded through Reanimated's animated wrapper. */}
           <View style={styles.fill} {...pan.panHandlers}>
-            <Touchable
-              style={styles.newRow}
+            <View style={styles.brand}>
+              <Flower size={24} />
+              <Text style={styles.name}>Whisper</Text>
+            </View>
+            <Button
+              label="New chat"
+              icon="square-pen"
+              size="lg"
+              style={styles.newChat}
               onPress={() => void newChat()}
-              accessibilityRole="button"
-              accessibilityLabel="Start a new chat">
-              <Ionicons name="add-circle-outline" size={20} color={colors.primary} />
-              <Text style={styles.newText}>New chat</Text>
-            </Touchable>
+              accessibilityLabel="Start a new chat"
+            />
 
-            <FlatList
-              data={conversations}
+            <SectionList
+              sections={sections}
               keyExtractor={(item) => item.id}
               style={styles.list}
               contentContainerStyle={styles.listContent}
+              stickySectionHeadersEnabled={false}
+              showsVerticalScrollIndicator={false}
               ListEmptyComponent={
-                <View style={styles.empty}>
-                  <Text style={styles.emptyText}>
-                    No conversations yet — everything you chat about stays on this phone.
-                  </Text>
-                </View>
+                <Text style={styles.empty}>No chats yet. Whatever you talk about stays on this phone.</Text>
               }
-              renderItem={({ item }) => (
-                <Touchable
-                  style={[styles.row, item.id === currentId && styles.rowActive]}
-                  onPress={() => void openChat(item.id)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Open chat: ${item.title}`}>
-                  <View style={styles.flex}>
-                    <Text style={styles.rowTitle} numberOfLines={1}>
+              renderSectionHeader={({ section }) => <Text style={styles.day}>{section.title}</Text>}
+              renderItem={({ item }) => {
+                const open = item.id === currentId;
+                const remove = () => confirmDelete(item.id, item.title);
+                return (
+                  <Touchable
+                    style={[styles.row, open && styles.rowOpen]}
+                    onPress={() => void openChat(item.id)}
+                    onLongPress={remove}
+                    delayLongPress={350}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: open }}
+                    accessibilityHint="Hold to delete"
+                    accessibilityLabel={`Open chat: ${item.title}`}>
+                    <Text style={[styles.rowTitle, open && styles.rowTitleOpen]} numberOfLines={1}>
                       {item.title}
                     </Text>
-                    <Text style={styles.rowMeta}>
-                      {relativeTime(item.updatedAt)} · {item.messageCount} message
-                      {item.messageCount === 1 ? '' : 's'}
-                    </Text>
-                  </View>
-                  <Touchable
-                    onPress={() => confirmDelete(item.id, item.title)}
-                    hitSlop={10}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Delete chat: ${item.title}`}>
-                    <Ionicons name="trash-outline" size={18} color={colors.icon} />
+                    {open ? (
+                      <Touchable
+                        style={styles.remove}
+                        onPress={remove}
+                        hitSlop={6}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Delete chat: ${item.title}`}>
+                        <Icon name="trash-2" size={18} color={colors.ink3} />
+                      </Touchable>
+                    ) : (
+                      <Text style={styles.rowWhen}>{when(item.updatedAt, new Date())}</Text>
+                    )}
                   </Touchable>
-                </Touchable>
-              )}
+                );
+              }}
             />
 
-            <View style={[styles.footer, { paddingBottom: insets.bottom + 10 }]}>
-              <Touchable
-                style={styles.footerRow}
-                onPress={() => goto('/settings')}
-                accessibilityRole="button"
-                accessibilityLabel="Settings">
-                <Ionicons name="settings-outline" size={20} color={colors.icon} />
-                <Text style={styles.footerText}>Settings</Text>
-                <Ionicons name="chevron-forward" size={16} color={colors.textFaint} />
-              </Touchable>
-              <Touchable
-                style={styles.footerRow}
-                onPress={() => goto('/models')}
-                accessibilityRole="button"
-                accessibilityLabel="Manage models">
-                <Ionicons name="cube-outline" size={20} color={colors.icon} />
-                <Text style={styles.footerText}>Models</Text>
-                <Ionicons name="chevron-forward" size={16} color={colors.textFaint} />
-              </Touchable>
+            <View style={[styles.footer, { paddingBottom: insets.bottom + 8 }]}>
+              <FooterRow icon="box" label="Models" accessibilityLabel="Manage models" onPress={() => goto('/models')} />
+              <FooterRow icon="settings-2" label="Settings" onPress={() => goto('/settings')} />
             </View>
           </View>
         </Animated.View>
@@ -295,10 +280,30 @@ export default function DrawerMenu({
   );
 }
 
+function FooterRow({
+  icon,
+  label,
+  accessibilityLabel,
+  onPress,
+}: {
+  icon: IconName;
+  label: string;
+  accessibilityLabel?: string;
+  onPress: () => void;
+}) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(createStyles);
+  return (
+    <Touchable style={styles.footerRow} onPress={onPress} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label}>
+      <Icon name={icon} size={20} color={colors.ink2} />
+      <Text style={styles.footerText}>{label}</Text>
+    </Touchable>
+  );
+}
+
 const createStyles = (colors: Colors) =>
   StyleSheet.create({
     fill: { flex: 1 },
-    flex: { flex: 1 },
     backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: colors.scrim },
     panel: {
       position: 'absolute',
@@ -306,56 +311,32 @@ const createStyles = (colors: Colors) =>
       top: 0,
       bottom: 0,
       backgroundColor: colors.bg,
-      borderRightWidth: StyleSheet.hairlineWidth,
-      borderRightColor: colors.border,
-      shadowColor: colors.shadow,
-      shadowOpacity: 0.16,
-      shadowRadius: 18,
-      shadowOffset: { width: 2, height: 0 },
-      elevation: 16,
+      boxShadow: '0 0 48px rgba(0,0,0,0.22)',
     },
-    newRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-      marginHorizontal: 12,
-      marginBottom: 4,
-      paddingHorizontal: 14,
-      paddingVertical: 14,
-      borderRadius: 14,
-      backgroundColor: colors.surface,
-    },
-    newText: { color: colors.primary, fontSize: 15, fontWeight: '600' },
+    brand: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 20, paddingVertical: 14 },
+    name: { ...semibold, color: colors.ink, fontSize: 20, letterSpacing: -0.5 },
+    newChat: { marginHorizontal: 16, marginTop: 4, marginBottom: 6, minHeight: 48 },
     list: { flex: 1 },
-    listContent: { padding: 12, paddingTop: 4, gap: 8 },
+    listContent: { paddingHorizontal: 10, paddingBottom: 16 },
+    day: { ...type.meta, ...medium, color: colors.ink3, paddingHorizontal: 12, paddingTop: 18, paddingBottom: 6 },
     row: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 10,
-      paddingHorizontal: 14,
-      paddingVertical: 12,
-      borderRadius: 14,
-      backgroundColor: colors.surface,
-    },
-    rowActive: { borderWidth: 1.5, borderColor: colors.primary },
-    rowTitle: { color: colors.text, fontSize: 15, fontWeight: '600' },
-    rowMeta: { color: colors.textSecondary, fontSize: 12, marginTop: 2 },
-    empty: { padding: 20, alignItems: 'center' },
-    emptyText: { color: colors.textSecondary, fontSize: 13, textAlign: 'center', lineHeight: 19 },
-    footer: {
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: colors.border,
-      paddingHorizontal: 12,
-      paddingTop: 8,
-      gap: 2,
-    },
-    footerRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
       gap: 12,
-      paddingHorizontal: 12,
-      paddingVertical: 14,
-      borderRadius: 12,
+      minHeight: 48,
+      paddingLeft: 13,
+      paddingRight: 12,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: 'transparent',
     },
-    footerText: { flex: 1, color: colors.text, fontSize: 15, fontWeight: '600' },
+    rowOpen: { backgroundColor: colors.sheet, borderColor: colors.line, boxShadow: colors.lift, paddingRight: 4 },
+    rowTitle: { ...type.row, color: colors.ink, flex: 1 },
+    rowTitleOpen: semibold,
+    rowWhen: { ...type.meta, color: colors.ink3, fontSize: 12.5 },
+    remove: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+    empty: { ...type.note, color: colors.ink3, paddingHorizontal: 12, paddingTop: 20 },
+    footer: { marginHorizontal: 16, borderTopWidth: 1, borderTopColor: colors.line, paddingTop: 8 },
+    footerRow: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 50, paddingHorizontal: 6, borderRadius: radius.md },
+    footerText: { ...type.row, color: colors.ink },
   });

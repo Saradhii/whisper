@@ -12,9 +12,9 @@ import {
 } from 'react';
 import * as Clipboard from 'expo-clipboard';
 import {
-  Alert,
   FlatList,
   Linking,
+  ScrollView,
   Share,
   StyleSheet,
   Text,
@@ -23,11 +23,8 @@ import {
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Ionicons } from '@expo/vector-icons';
-
 import Composer from '@/src/chat/Composer';
 import DrawerMenu from '@/src/chat/DrawerMenu';
-import { LiveElapsed, ThinkingBubble } from '@/src/chat/ChatOrb';
 import {
   AssistantMessage,
   ConfirmCard,
@@ -35,11 +32,19 @@ import {
   ToolChip,
   UserBubble,
 } from '@/src/chat/MessageRows';
-import type { ThinkingPhase } from '@/src/chat/orbPhase';
+import type { ThinkingPhase } from '@/src/chat/phase';
+import { plain } from '@/src/chat/streamed';
+import { LiveElapsed, Working } from '@/src/chat/Working';
 import { atEnd, endKeeper, follows, scrollToEnd, type Scroll } from '@/src/chat/follow';
 import type { Hooks } from '@/src/engine/assistant';
 import * as Engine from '@/src/engine/runtime';
-import { Touchable, useTheme, useThemedStyles, type Colors } from '@/src/theme';
+import { medium, radius, semibold, Touchable, type, useTheme, useThemedStyles, type Colors } from '@/src/theme';
+import { Button } from '@/src/ui/Button';
+import { Card, Progress, Rule } from '@/src/ui/Card';
+import { ask } from '@/src/ui/Dialog';
+import { Flower } from '@/src/ui/Flower';
+import { Glow } from '@/src/ui/Glow';
+import { Icon, type IconName } from '@/src/ui/Icon';
 import * as Tts from '@/src/voice/tts/TtsService';
 import * as TtsStore from '@/src/voice/tts/TtsStore';
 import { useVoiceInput } from '@/src/voice/useVoiceInput';
@@ -77,11 +82,11 @@ const wallClock = () => Date.now();
 
 // First-chat suggestions: make capabilities discoverable — nothing else in the
 // UI tells the user the assistant can touch alarms, calendar, or the web.
-const SUGGESTIONS = [
-  'Set an alarm for 7 tomorrow morning',
-  "What's on my calendar this week?",
-  'Remind me to stretch in an hour',
-  'Give me a dinner idea from basic pantry stuff',
+const SUGGESTIONS: { icon: IconName; text: string }[] = [
+  { icon: 'alarm-clock', text: 'Set an alarm for 7 tomorrow morning' },
+  { icon: 'calendar-days', text: 'What’s on my calendar this week?' },
+  { icon: 'bell', text: 'Remind me to stretch in an hour' },
+  { icon: 'utensils', text: 'Give me a dinner idea from the pantry' },
 ];
 
 export default function Chat() {
@@ -290,7 +295,7 @@ export default function Chat() {
   const onTool: NonNullable<Hooks['onTool']> = (e) => {
     breakBubble();
     producedRef.current = true; // a tool chip is real output for this turn
-    // While a tool runs its chip carries the inline orb, so the footer row
+    // While a tool runs its chip carries the turning flower, so the footer row
     // stands down; once it returns, what follows is writing, not thinking.
     setThinking(e.status !== 'running' ? { kind: 'composing' } : null);
     const newId = uid(); // minted outside the updater — updaters must be pure
@@ -519,19 +524,19 @@ export default function Chat() {
     if (!text) return;
     // Only the latest reply has an action row; long-press is how every older
     // one is still copied, shared, or read aloud.
-    Alert.alert(
-      'Message',
-      text.length > 120 ? `${text.slice(0, 120)}…` : text,
-      [
-        { text: 'Copy', onPress: () => void Clipboard.setStringAsync(text) },
-        { text: 'Share', onPress: () => void Share.share({ message: text }) },
+    ask({
+      title: item.role === 'assistant' ? 'This reply' : 'Your message',
+      // A few words to know it by, on lines that follow each other.
+      message: plain(text.slice(0, 400)).map((run) => run.text).join('').replace(/\n\s*/g, '\n'),
+      lines: 3,
+      choices: [
+        { label: 'Copy', icon: 'copy', onPress: () => void Clipboard.setStringAsync(text) },
+        { label: 'Share', icon: 'share-2', onPress: () => void Share.share({ message: text }) },
         ...(item.role === 'assistant' && tts.enabled
-          ? [{ text: 'Read aloud', onPress: () => speak(text) }]
+          ? [{ label: 'Read aloud', icon: 'volume-2' as const, onPress: () => speak(text) }]
           : []),
-        { text: 'Cancel', style: 'cancel' as const },
       ],
-      { cancelable: true },
-    );
+    });
   };
 
   // Walk backwards instead of copying and reversing the whole conversation on
@@ -549,44 +554,48 @@ export default function Chat() {
   // to keep in sync from inside updaters.
   const streamingId = busy ? (lastAssistantId ?? null) : null;
 
+  // A new chat, before its first words: the light of the opening is still there.
+  const fresh = !!active && !loadError && messages.length === 0 && !thinking;
+
   return (
     <View style={[styles.root, { paddingTop: insets.top }]}>
+      {!active || fresh ? <Glow name="home" /> : null}
+
       <View style={styles.header}>
         <Touchable
           style={styles.menuBtn}
           onPress={() => setDrawerOpen(true)}
-          hitSlop={8}
           accessibilityRole="button"
           accessibilityLabel="Menu: chats, settings and models">
-          <Ionicons name="menu-outline" size={26} color={colors.text} />
+          <Icon name="menu" size={22} color={colors.ink} />
         </Touchable>
-        <View style={styles.flex}>
-          <Text style={styles.title}>Whisper</Text>
-          <View style={styles.statusRow}>
-            <Text style={styles.subtitle} numberOfLines={1}>
-              {!active
-                ? coming ? 'model on its way' : 'no model installed'
-                : loadError
-                  ? 'load failed'
+        {active ? (
+          <View style={styles.flex}>
+            <Text style={styles.title}>Whisper</Text>
+            <View style={styles.statusRow}>
+              <View style={[styles.dot, { backgroundColor: loadError ? colors.danger : ready ? colors.green : colors.orange }]} />
+              <Text style={styles.status} numberOfLines={1}>
+                {loadError
+                  ? 'The model did not load'
                   : ready
-                    ? `${active.name} · on this phone`
+                    ? 'On this phone'
                     : slowLoad
-                      ? 'getting the model ready — slower the first time'
-                      : 'getting the model ready…'}
-            </Text>
+                      ? 'Getting ready, slower the first time'
+                      : 'Getting ready…'}
+              </Text>
+            </View>
           </View>
-        </View>
+        ) : null}
         {canSend ? (
           <Touchable
-            style={styles.headerIcon}
+            style={styles.liveBtn}
             onPress={() => router.push('/live')}
-            hitSlop={8}
+            hitSlop={6}
             accessibilityRole="button"
             accessibilityLabel="Live voice mode">
-            {/* Circled, unlike the composer's bare mic-outline: the ring is what
-                separates "start a hands-free conversation" from "dictate into
-                the box", since both live on this screen. */}
-            <Ionicons name="mic-circle-outline" size={26} color={colors.accent} />
+            {/* A voice, unlike the microphone in the message box: that one
+                dictates into the box, this one starts a conversation. */}
+            <Icon name="audio-lines" size={20} color={colors.deep} />
           </Touchable>
         ) : null}
       </View>
@@ -594,53 +603,25 @@ export default function Chat() {
       <DrawerMenu open={drawerOpen} onClose={closeDrawer} onBeforeSwitch={abortTurn} />
 
       {!active ? (
-        <View style={styles.center}>
-          <Text style={styles.emptyTitle}>Your private AI assistant</Text>
-          <View style={styles.onboardRows}>
-            <View style={styles.onboardRow}>
-              <Ionicons name="lock-closed-outline" size={20} color={colors.primary} />
-              <Text style={styles.onboardText}>
-                Everything runs on this phone. No account, no cloud — conversations never leave
-                your device, and it works with no internet.
-              </Text>
-            </View>
-            <View style={styles.onboardRow}>
-              <Ionicons name="sparkles-outline" size={20} color={colors.primary} />
-              <Text style={styles.onboardText}>
-                Talk or type. It can answer questions, set alarms and reminders, check your
-                calendar, and more.
-              </Text>
-            </View>
-            <View style={styles.onboardRow}>
-              <Ionicons name="download-outline" size={20} color={colors.primary} />
-              <Text style={styles.onboardText}>
-                {coming
-                  ? `${coming.name} is on its way: ${Math.floor(ModelManager.getStatus(coming.id).progress * 100)} %. You can leave the app. A notification tells you when it is ready.`
-                  : hadOldModels
-                  ? 'This version has a new, much faster engine, and it needs a new model: one 2.3 GB download, best over Wi-Fi.'
-                  : 'First it needs a model: one 2.3 GB download, best over Wi-Fi.'}
-              </Text>
-            </View>
-          </View>
-          <Touchable style={styles.cta} onPress={() => router.push('/models')}>
-            <Text style={styles.ctaText}>{coming ? 'Show the download' : 'Choose a model'}</Text>
-          </Touchable>
-        </View>
+        <Setup
+          coming={coming ? { name: coming.name, progress: ModelManager.getStatus(coming.id).progress } : null}
+          hadOldModels={hadOldModels}
+          bottomInset={insets.bottom}
+        />
       ) : loadError ? (
         <View style={styles.center}>
+          <Icon name="triangle-alert" size={28} color={colors.danger} />
           <Text style={styles.error}>
             {humanizeLoadError(loadError, active, Device.totalMemory)}
           </Text>
-          <Touchable style={styles.cta} onPress={() => router.push('/models')}>
-            <Text style={styles.ctaText}>Choose another model</Text>
-          </Touchable>
+          <Button label="Choose another model" onPress={() => router.push('/models')} />
         </View>
       ) : (
         <FlatList
           ref={listRef}
           data={messages}
           style={styles.flex}
-          contentContainerStyle={styles.listContent}
+          contentContainerStyle={[styles.listContent, fresh && styles.listFresh]}
           keyExtractor={(item) => item.id}
           // Bounded batches keep long chats from mounting every past bubble at
           // once (rows are memoized, so off-screen ones stay cheap).
@@ -705,35 +686,38 @@ export default function Chat() {
             )
           }
           ListEmptyComponent={
-            !thinking ? (
-              <View style={styles.emptyWrap}>
-                <Text style={styles.emptyTitle}>Private AI on your phone</Text>
-                <Text style={styles.hint}>
-                  Replies are generated on-device — your conversations never leave this phone.
-                </Text>
-                <View style={styles.suggestionWrap}>
-                  {SUGGESTIONS.map((s) => (
-                    <Touchable
-                      key={s}
-                      style={styles.suggestion}
-                      disabled={busy}
-                      onPress={() => void sendText(s)}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Send: ${s}`}>
-                      <Text style={styles.suggestionText}>{s}</Text>
-                    </Touchable>
+            fresh ? (
+              <View>
+                <Flower size={44} />
+                <Text style={styles.hero}>Say what you want.</Text>
+                <Text style={styles.lead}>Whisper thinks on this phone. Your chats never leave it.</Text>
+                <Card style={styles.suggestions}>
+                  {SUGGESTIONS.map((s, i) => (
+                    <View key={s.text}>
+                      {i > 0 ? <Rule inset={48} /> : null}
+                      <Touchable
+                        style={styles.suggestion}
+                        disabled={busy}
+                        onPress={() => void sendText(s.text)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Send: ${s.text}`}>
+                        <Icon name={s.icon} size={20} color={colors.deep} />
+                        <Text style={styles.suggestionText}>{s.text}</Text>
+                      </Touchable>
+                    </View>
                   ))}
-                </View>
+                </Card>
               </View>
             ) : null
           }
-          // While a turn runs: the orb + phase + live counter during a wait,
+          // While a turn runs: the flower, what for and how long during a wait,
           // and just the counter (where the meta line will land) while the
-          // reply streams or a tool chip carries the orb.
+          // reply streams or a tool chip carries the flower. No counter while a
+          // card waits for the user: that time is theirs.
           ListFooterComponent={
             thinking ? (
-              <ThinkingBubble phase={thinking} since={turnStartedAt ?? undefined} />
-            ) : busy && turnStartedAt !== null ? (
+              <Working phase={thinking} since={turnStartedAt ?? undefined} />
+            ) : busy && turnStartedAt !== null && !messages.at(-1)?.confirm ? (
               <LiveElapsed since={turnStartedAt} style={styles.streamElapsed} />
             ) : null
           }
@@ -746,55 +730,132 @@ export default function Chat() {
           onPress={jumpToEnd}
           accessibilityRole="button"
           accessibilityLabel="Scroll to latest message">
-          <Ionicons name="chevron-down" size={20} color={colors.text} />
+          <Icon name="chevron-down" size={20} color={colors.ink} />
         </Touchable>
       ) : null}
 
-      <KeyboardAvoidingView
-        behavior="padding"
-        // The composer card is no longer a fixed-height row: it grows with an
-        // attachment, with the model chip, and with every line typed. The jump
-        // button sits above it, so measure rather than guess a clearance that
-        // would be wrong for most of those states.
-        onLayout={(e) => setBottomHeight(e.nativeEvent.layout.height)}>
-        {voice.state.status === 'downloading' || voice.state.status === 'error' ? (
-          <View style={styles.voiceRow}>
-            <Text style={styles.voiceText}>
-              {voice.state.status === 'downloading'
-                ? `Downloading speech model… ${Math.round(voice.state.progress * 100)}%`
-                : voice.state.message}
-            </Text>
-            {voice.state.status === 'error' ? (
-              <View style={styles.voiceActions}>
-                {voice.state.canOpenSettings ? (
-                  <Touchable onPress={() => void Linking.openSettings()}>
-                    <Text style={styles.voiceLink}>Open Settings</Text>
-                  </Touchable>
-                ) : null}
-                <Touchable onPress={voice.reset}>
-                  <Text style={styles.voiceDismiss}>Dismiss</Text>
-                </Touchable>
-              </View>
-            ) : null}
-          </View>
-        ) : null}
-        <Composer
-          value={input}
-          onChangeText={setInput}
-          onSend={send}
-          onStop={stop}
-          busy={busy}
-          ready={canSend}
-          modelName={active?.name ?? null}
-          modelComing={!!coming}
-          onPressModel={() => router.push('/models')}
-          image={image}
-          onPickImage={() => void pickImage()}
-          onRemoveImage={() => setImage(null)}
-          voice={voice}
-          bottomInset={insets.bottom}
-        />
-      </KeyboardAvoidingView>
+      {active ? (
+        <KeyboardAvoidingView
+          behavior="padding"
+          // The message box keeps clear of the navigation bar, which is behind
+          // the keyboard while that is open: without this the gap stays.
+          keyboardVerticalOffset={-insets.bottom}
+          // The composer card is no longer a fixed-height row: it grows with an
+          // attachment, with the model chip, and with every line typed. The jump
+          // button sits above it, so measure rather than guess a clearance that
+          // would be wrong for most of those states.
+          onLayout={(e) => setBottomHeight(e.nativeEvent.layout.height)}>
+          {voice.state.status === 'downloading' || voice.state.status === 'error' ? (
+            <View style={styles.voiceRow}>
+              <Text style={[styles.voiceText, voice.state.status === 'error' && styles.voiceProblem]}>
+                {voice.state.status === 'downloading'
+                  ? `Downloading speech model… ${Math.round(voice.state.progress * 100)}%`
+                  : voice.state.message}
+              </Text>
+              {voice.state.status === 'error' ? (
+                <View style={styles.voiceActions}>
+                  {voice.state.canOpenSettings ? (
+                    <Button label="Open Settings" kind="quiet" onPress={() => void Linking.openSettings()} />
+                  ) : null}
+                  <Button label="Dismiss" kind="plain" onPress={voice.reset} />
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+          <Composer
+            value={input}
+            onChangeText={setInput}
+            onSend={send}
+            onStop={stop}
+            busy={busy}
+            ready={canSend}
+            modelName={active?.name ?? null}
+            modelComing={!!coming}
+            onPressModel={() => router.push('/models')}
+            image={image}
+            onPickImage={() => void pickImage()}
+            onRemoveImage={() => setImage(null)}
+            voice={voice}
+            inviting={fresh && ready && input === ''}
+            bottomInset={insets.bottom}
+          />
+        </KeyboardAvoidingView>
+      ) : null}
+    </View>
+  );
+}
+
+/** Before there is a model: what is needed, what for, and how far it is. */
+function Setup({
+  coming,
+  hadOldModels,
+  bottomInset,
+}: {
+  /** The model that is being downloaded, and how far it is, 0..1. */
+  coming: { name: string; progress: number } | null;
+  hadOldModels: boolean;
+  bottomInset: number;
+}) {
+  const styles = useThemedStyles(createStyles);
+  return (
+    <>
+      <ScrollView style={styles.flex} contentContainerStyle={styles.setup}>
+        <Flower size={44} />
+        <Text style={styles.hero}>{coming ? 'Your model is\non its way.' : 'One download,\nthen it’s all yours.'}</Text>
+        <View style={styles.points}>
+          {coming ? (
+            <Point
+              icon="download"
+              title={`${Math.floor(coming.progress * 100)}% is here`}
+              text={`${coming.name} is on its way. You can leave the app; a notification tells you when it is ready.`}
+              progress={coming.progress}
+            />
+          ) : (
+            <Point
+              icon="download"
+              title={hadOldModels ? 'It needs a new model' : 'It needs a model'}
+              text={
+                hadOldModels
+                  ? 'This version has a new, much faster engine. 2.3 GB, once. Best over Wi-Fi.'
+                  : '2.3 GB, once. Best over Wi-Fi.'
+              }
+            />
+          )}
+          <Point
+            icon="lock"
+            title="It stays on this phone"
+            text="No account, no cloud. Your chats never leave it, and it works without internet."
+          />
+          <Point
+            icon="sparkles"
+            title="Then talk or type"
+            text="It can set alarms and reminders, check your calendar, or just answer a question."
+          />
+        </View>
+      </ScrollView>
+      <Button
+        label={coming ? 'Show the download' : 'Choose a model'}
+        size="lg"
+        style={[styles.setupButton, { marginBottom: bottomInset + 20 }]}
+        onPress={() => router.push('/models')}
+      />
+    </>
+  );
+}
+
+function Point({ icon, title, text, progress }: { icon: IconName; title: string; text: string; progress?: number }) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(createStyles);
+  return (
+    <View style={styles.point}>
+      <View style={styles.pointTile}>
+        <Icon name={icon} size={20} color={colors.deep} />
+      </View>
+      <View style={styles.flex}>
+        <Text style={styles.pointTitle}>{title}</Text>
+        <Text style={styles.pointText}>{text}</Text>
+        {progress !== undefined ? <Progress value={progress} style={styles.pointProgress} /> : null}
+      </View>
     </View>
   );
 }
@@ -803,81 +864,84 @@ const createStyles = (colors: Colors) =>
   StyleSheet.create({
     root: { flex: 1, backgroundColor: colors.bg },
     flex: { flex: 1 },
-    center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 12 },
-    header: {
-      flexDirection: 'row',
+    center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 28, gap: 18 },
+
+    header: { flexDirection: 'row', alignItems: 'center', minHeight: 58, paddingLeft: 4, paddingRight: 16 },
+    menuBtn: { width: 50, height: 50, alignItems: 'center', justifyContent: 'center' },
+    title: { ...semibold, color: colors.ink, fontSize: 17, lineHeight: 21, letterSpacing: -0.34 },
+    statusRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+    dot: { width: 6, height: 6, borderRadius: 3 },
+    // flexShrink lets a long status ellipsize instead of growing the header.
+    status: { ...type.meta, color: colors.ink3, fontSize: 12.5, lineHeight: 17, flexShrink: 1 },
+    liveBtn: {
+      width: 42,
+      height: 42,
+      borderRadius: 21,
+      marginLeft: 12,
       alignItems: 'center',
-      paddingHorizontal: 16,
-      paddingVertical: 12,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: colors.border,
+      justifyContent: 'center',
+      backgroundColor: colors.sheet,
+      borderWidth: 1,
+      borderColor: colors.line,
+      boxShadow: colors.lift,
     },
-    title: { color: colors.text, fontSize: 18, fontWeight: '700' },
-    // flexShrink lets a long model name ellipsize instead of wrapping the header
-    // onto extra lines.
-    subtitle: { color: colors.textSecondary, fontSize: 12, flexShrink: 1 },
-    statusRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
-    // Negative left margin keeps the glyph optically aligned with the title while
-    // preserving a comfortable touch target.
-    menuBtn: { padding: 6, marginLeft: -6, marginRight: 8 },
-    headerIcon: { padding: 6, marginLeft: 4 },
-    error: { color: colors.danger, textAlign: 'center' },
-    hint: { color: colors.textSecondary, fontSize: 12, textAlign: 'center' },
-    cta: {
-      backgroundColor: colors.primary,
-      borderRadius: 18,
-      paddingHorizontal: 20,
-      paddingVertical: 12,
-    },
-    ctaText: { color: colors.onPrimary, fontWeight: '600' },
+    error: { ...type.body, color: colors.ink, textAlign: 'center' },
+
     // No `gap`: each row type carries its own top margin (MessageRows.tsx), so
     // a user turn gets air above it while consecutive tool lines stack tight.
     listContent: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 18 },
+    listFresh: { flexGrow: 1, justifyContent: 'center' },
     // The live counter while a reply streams, where its meta line will land.
     streamElapsed: { marginTop: 6, marginLeft: 2 },
-    emptyWrap: { alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingTop: 48 },
-    onboardRows: { alignSelf: 'stretch', gap: 16, marginVertical: 10, paddingHorizontal: 8 },
-    onboardRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
-    onboardText: { color: colors.textSecondary, fontSize: 13.5, lineHeight: 20, flex: 1 },
-    emptyTitle: { color: colors.text, fontSize: 17, fontWeight: '700' },
-    suggestionWrap: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
+
+    hero: { ...type.hero, color: colors.ink, marginTop: 16, marginLeft: 4 },
+    lead: { ...type.body, color: colors.ink2, fontSize: 15.5, lineHeight: 22, marginTop: 8, marginLeft: 4, maxWidth: 300 },
+    suggestions: { marginTop: 24 },
+    suggestion: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 50, paddingHorizontal: 15, paddingVertical: 10 },
+    suggestionText: { ...type.row, color: colors.ink, fontSize: 15, flex: 1 },
+
+    setup: { flexGrow: 1, paddingHorizontal: 20, paddingTop: 24, paddingBottom: 24 },
+    points: { marginTop: 30, gap: 24 },
+    point: { flexDirection: 'row', gap: 16 },
+    pointTile: {
+      width: 42,
+      height: 42,
+      borderRadius: 13,
+      alignItems: 'center',
       justifyContent: 'center',
-      gap: 8,
-      marginTop: 14,
+      backgroundColor: colors.sheet,
+      borderWidth: 1,
+      borderColor: colors.line,
+      boxShadow: colors.lift,
     },
-    suggestion: {
-      backgroundColor: colors.surface,
-      borderRadius: 16,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.border,
-      paddingHorizontal: 14,
-      paddingVertical: 9,
-    },
-    suggestionText: { color: colors.textSecondary, fontSize: 13 },
+    pointTitle: { ...type.row, ...semibold, color: colors.ink, fontSize: 16 },
+    pointText: { ...type.note, color: colors.ink2, fontSize: 14.5, lineHeight: 21, marginTop: 1 },
+    pointProgress: { marginTop: 12 },
+    setupButton: { marginHorizontal: 20 },
+
     jumpBtn: {
       position: 'absolute',
       right: 16,
-      width: 38,
-      height: 38,
-      borderRadius: 19,
-      backgroundColor: colors.surface,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.border,
+      width: 40,
+      height: 40,
+      borderRadius: 20,
+      backgroundColor: colors.sheet,
+      borderWidth: 1,
+      borderColor: colors.line,
+      boxShadow: colors.lift,
       alignItems: 'center',
       justifyContent: 'center',
-      elevation: 3,
     },
-    voiceDismiss: { color: colors.textSecondary, fontSize: 13 },
     voiceRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
+      marginHorizontal: 12,
+      marginBottom: 8,
+      borderRadius: radius.lg,
+      backgroundColor: colors.well,
       paddingHorizontal: 16,
-      paddingVertical: 8,
+      paddingVertical: 12,
+      gap: 8,
     },
-    voiceText: { color: colors.textSecondary, fontSize: 13, flex: 1, marginRight: 8 },
-    voiceActions: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-    voiceLink: { color: colors.primary, fontSize: 13, fontWeight: '600' },
+    voiceText: { ...type.note, ...medium, color: colors.ink2 },
+    voiceProblem: { color: colors.danger },
+    voiceActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   });

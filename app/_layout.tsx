@@ -1,4 +1,3 @@
-import { InstrumentSans_600SemiBold } from '@expo-google-fonts/instrument-sans/600SemiBold';
 import { useFonts } from 'expo-font';
 import * as Notifications from 'expo-notifications';
 import { Stack } from 'expo-router';
@@ -13,10 +12,12 @@ import { installLifecycle } from '@/src/engine/runtime';
 import * as ModelManager from '@/src/models/ModelManager';
 import * as Settings from '@/src/settings/store';
 import AnimatedSplash, { SYSTEM_FADE_MS, type Opening } from '@/src/splash/AnimatedSplash';
-import { ThemeProvider, Touchable, useTheme, useThemedStyles, type Colors } from '@/src/theme';
+import { FONTS, ThemeProvider, type, useTheme, useThemedStyles, type Colors } from '@/src/theme';
+import { Button } from '@/src/ui/Button';
+import { DialogHost } from '@/src/ui/Dialog';
 
 // Hold the native splash (a blank frame in the opening's ground colour,
-// cold-start only by OS design) until the font is ready and it is known which
+// cold-start only by OS design) until the fonts are ready and it is known which
 // opening to play, then hand off to the animated overlay with the same first
 // frame — the app mounts and starts loading the model underneath it.
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -57,9 +58,7 @@ class ErrorBoundary extends Component<
         <View style={styles.root}>
           <Text style={styles.title}>Something went wrong</Text>
           <Text style={styles.detail}>{this.state.error.message}</Text>
-          <Touchable style={styles.btn} onPress={() => this.setState({ error: null })}>
-            <Text style={styles.btnText}>Try again</Text>
-          </Touchable>
+          <Button label="Try again" onPress={() => this.setState({ error: null })} />
         </View>
       );
     }
@@ -79,20 +78,12 @@ const createBoundaryStyles = (colors: Colors) =>
       gap: 12,
       backgroundColor: colors.bg,
     },
-    title: { color: colors.text, fontSize: 17, fontWeight: '700' },
-    detail: { color: colors.textSecondary, fontSize: 13, textAlign: 'center' },
-    btn: {
-      backgroundColor: colors.primary,
-      borderRadius: 18,
-      paddingHorizontal: 20,
-      paddingVertical: 12,
-      marginTop: 8,
-    },
-    btnText: { color: colors.onPrimary, fontWeight: '600' },
+    title: { ...type.heading, color: colors.ink },
+    detail: { ...type.note, color: colors.ink2, textAlign: 'center', marginBottom: 8 },
   });
 
 export default function RootLayout() {
-  const [fontsLoaded, fontsFailed] = useFonts({ InstrumentSans_600SemiBold });
+  const [fontsLoaded, fontsFailed] = useFonts(FONTS);
   const [opening, setOpening] = useState<Opening | null>(null);
   const [splashDone, setSplashDone] = useState(false);
   const canOpen = (fontsLoaded || fontsFailed !== null) && opening !== null;
@@ -169,6 +160,7 @@ function ThemedRoot({
             }}
           />
         </ErrorBoundary>
+        <DialogHost />
       </View>
       {opening ? <AnimatedSplash opening={opening} onDone={onOpened} /> : null}
     </>
