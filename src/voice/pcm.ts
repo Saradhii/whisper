@@ -96,7 +96,7 @@ export function normalizePeak(pcm: Int16Array, targetPeak = 0.7, maxGain = 12): 
 }
 
 /**
- * Map a dBFS level onto 0..1 for the orb / waveform: `floorDb` and below is
+ * Map a dBFS level onto 0..1 for the flower and the waveform: `floorDb` and below is
  * 0, `ceilDb` and above is 1, linear in dB in between (dB is already
  * perceptual, so no extra curve is needed).
  */

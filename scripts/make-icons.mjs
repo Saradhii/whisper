@@ -3,7 +3,7 @@
 // Run: node scripts/make-icons.mjs
 //
 // The mark is the website's: a white flower of eight petals on an orange tile.
-// It is defined once, here, and the four PNGs Expo needs are just different
+// It is defined once, here, and the PNGs are just different
 // framings of it. Editing the icon means editing this file and running it again.
 // It draws with CanvasKit, which react-native-skia brings along, so it runs
 // anywhere `npm ci` has run and needs no browser.
@@ -13,6 +13,7 @@
 //   assets/adaptive-foreground.png  1024, transparent, the flower alone
 //   assets/adaptive-background.png  1024, the orange ground alone
 //   assets/adaptive-monochrome.png  1024, flat silhouette for Android 13 themed icons
+//   assets/flower.png                192, transparent, the flower for use inside the app
 //
 // Android composites foreground over background and then applies the launcher's
 // own mask, which is why nothing here has rounded corners.
@@ -65,6 +66,9 @@ function flower(canvas, size) {
   canvas.restore();
 }
 
+/** The flower as the app itself shows it: white, to be tinted, and out to the edges. */
+const MARK = 192;
+
 const IMAGES = {
   'icon.png': (c) => {
     ground(c, SIZE);
@@ -73,10 +77,15 @@ const IMAGES = {
   'adaptive-foreground.png': (c) => flower(c, SIZE * SHOWN),
   'adaptive-background.png': (c) => ground(c, SIZE * SHOWN),
   'adaptive-monochrome.png': (c) => flower(c, SIZE * SHOWN),
+  'flower.png': (c) => {
+    c.scale(MARK / SIZE, MARK / SIZE);
+    flower(c, SIZE / SHARE);
+  },
 };
 
 for (const [name, draw] of Object.entries(IMAGES)) {
-  const surface = CanvasKit.MakeSurface(SIZE, SIZE);
+  const size = name === 'flower.png' ? MARK : SIZE;
+  const surface = CanvasKit.MakeSurface(size, size);
   const canvas = surface.getCanvas();
   canvas.clear(CanvasKit.TRANSPARENT);
   draw(canvas);

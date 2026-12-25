@@ -1,25 +1,31 @@
-// Settings: the small set of controls a daily user needs — reply style and
-// length, optional persona instructions, and a link to voice settings.
+// Settings: the small set of controls a daily user needs: how it looks, reply
+// style and length, instructions of one's own, and the way to voice and activity.
 import Constants from 'expo-constants';
-import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useEffect, useSyncExternalStore } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { StyleSheet, Text, TextInput, View } from 'react-native';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import * as Settings from '@/src/settings/store';
-import { Touchable, useTheme, useThemedStyles, type Appearance, type Colors } from '@/src/theme';
+import { radius, semibold, Touchable, type, useTheme, useThemedStyles, type Appearance, type Colors } from '@/src/theme';
+import { Card, Rule } from '@/src/ui/Card';
+import { Icon, type IconName } from '@/src/ui/Icon';
+import { GUTTER, Screen } from '@/src/ui/Screen';
+import { Segmented } from '@/src/ui/Segmented';
+import * as TtsStore from '@/src/voice/tts/TtsStore';
+import { VOICES } from '@/src/voice/tts/voices';
 
-const APPEARANCES: { label: string; value: Appearance; hint: string }[] = [
-  { label: 'Light', value: 'light', hint: 'always' },
-  { label: 'Dark', value: 'dark', hint: 'always' },
-  { label: 'System', value: 'system', hint: 'follow phone' },
+const APPEARANCES: { label: string; value: Appearance }[] = [
+  { label: 'System', value: 'system' },
+  { label: 'Light', value: 'light' },
+  { label: 'Dark', value: 'dark' },
 ];
 
 const TEMPS = [
-  { label: 'Precise', value: 0.3, hint: 'sticks to facts' },
-  { label: 'Balanced', value: 0.7, hint: 'default' },
-  { label: 'Creative', value: 1.0, hint: 'more varied' },
+  { label: 'Precise', value: 0.3 },
+  { label: 'Balanced', value: 0.7 },
+  { label: 'Creative', value: 1.0 },
 ];
 
 const LENGTHS = [
@@ -33,120 +39,90 @@ export default function SettingsScreen() {
   const styles = useThemedStyles(createStyles);
   const insets = useSafeAreaInsets();
   useSyncExternalStore(Settings.subscribe, Settings.getVersion);
+  useSyncExternalStore(TtsStore.subscribe, TtsStore.getVersion);
   const s = Settings.get();
 
   useEffect(() => {
     void Settings.init();
+    void TtsStore.init();
   }, []);
 
   return (
-    <View style={[styles.root, { paddingTop: insets.top }]}>
-      <View style={styles.header}>
-        <Touchable style={styles.backRow} onPress={() => router.back()} hitSlop={12}>
-          <Ionicons name="chevron-back" size={18} color={colors.primary} />
-          <Text style={styles.back}>Chat</Text>
-        </Touchable>
-        <Text style={styles.title}>Settings</Text>
-      </View>
+    <Screen title="Settings">
+      <KeyboardAwareScrollView
+        contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 24 }]}
+        bottomOffset={24}
+        keyboardShouldPersistTaps="handled">
+        <Card>
+          <LinkRow icon="volume-2" label="Voice and speech" hint={voiceLine()} onPress={() => router.push('/voice-settings')} />
+          <Rule inset={50} />
+          <LinkRow icon="activity" label="Activity and speed" hint="What it did, step by step" onPress={() => router.push('/activity')} />
+        </Card>
 
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 24 }]}>
-        <Touchable
-          style={styles.linkRow}
-          onPress={() => router.push('/voice-settings')}
-          accessibilityRole="button"
-          accessibilityLabel="Voice and speech settings">
-          <Ionicons name="volume-high-outline" size={20} color={colors.accent} />
-          <Text style={styles.linkText}>Voice & speech</Text>
-          <Ionicons name="chevron-forward" size={16} color={colors.textFaint} />
-        </Touchable>
+        <Section title="Appearance">
+          <Segmented label="Appearance" options={APPEARANCES} value={s.appearance} onChange={(appearance) => Settings.set({ appearance })} />
+        </Section>
+        <Section title="Reply style">
+          <Segmented label="Reply style" options={TEMPS} value={s.temperature} onChange={(temperature) => Settings.set({ temperature })} />
+        </Section>
+        <Section title="Reply length">
+          <Segmented label="Reply length" options={LENGTHS} value={s.maxTokens} onChange={(maxTokens) => Settings.set({ maxTokens })} />
+        </Section>
 
-        <Text style={styles.sectionTitle}>Appearance</Text>
-        <View style={styles.chipRow}>
-          {APPEARANCES.map((a) => (
-            <Touchable
-              key={a.value}
-              style={[styles.chip, s.appearance === a.value && styles.chipOn]}
-              onPress={() => Settings.set({ appearance: a.value })}
-              accessibilityRole="button"
-              accessibilityState={{ selected: s.appearance === a.value }}
-              accessibilityLabel={`Appearance: ${a.label}`}>
-              <Text style={[styles.chipText, s.appearance === a.value && styles.chipTextOn]}>
-                {a.label}
-              </Text>
-              <Text style={styles.chipHint}>{a.hint}</Text>
-            </Touchable>
-          ))}
-        </View>
-
-        <Text style={styles.sectionTitle}>Reply style</Text>
-        <View style={styles.chipRow}>
-          {TEMPS.map((t) => (
-            <Touchable
-              key={t.label}
-              style={[styles.chip, s.temperature === t.value && styles.chipOn]}
-              onPress={() => Settings.set({ temperature: t.value })}
-              accessibilityRole="button"
-              accessibilityState={{ selected: s.temperature === t.value }}
-              accessibilityLabel={`Reply style: ${t.label}`}>
-              <Text style={[styles.chipText, s.temperature === t.value && styles.chipTextOn]}>
-                {t.label}
-              </Text>
-              <Text style={styles.chipHint}>{t.hint}</Text>
-            </Touchable>
-          ))}
-        </View>
-
-        <Text style={styles.sectionTitle}>Reply length</Text>
-        <View style={styles.chipRow}>
-          {LENGTHS.map((l) => (
-            <Touchable
-              key={l.label}
-              style={[styles.chip, s.maxTokens === l.value && styles.chipOn]}
-              onPress={() => Settings.set({ maxTokens: l.value })}
-              accessibilityRole="button"
-              accessibilityState={{ selected: s.maxTokens === l.value }}
-              accessibilityLabel={`Reply length: ${l.label}`}>
-              <Text style={[styles.chipText, s.maxTokens === l.value && styles.chipTextOn]}>
-                {l.label}
-              </Text>
-            </Touchable>
-          ))}
-        </View>
-
-        <Text style={styles.sectionTitle}>Assistant instructions</Text>
-        <Text style={styles.hint}>
-          Optional. Tell the assistant how to behave — e.g. “Answer briefly. I&apos;m a nurse;
-          use plain language.”
-        </Text>
-        <TextInput
-          style={styles.input}
-          value={s.personaExtra}
-          onChangeText={(text) => Settings.set({ personaExtra: text })}
-          placeholder="Extra instructions for every chat (optional)"
-          placeholderTextColor={colors.textFaint}
-          multiline
-          maxLength={600}
-        />
-
-        <Text style={styles.sectionTitle}>Under the hood</Text>
-        <Touchable
-          style={styles.linkRow}
-          onPress={() => router.push('/activity')}
-          accessibilityRole="button"
-          accessibilityLabel="Activity and speed">
-          <Ionicons name="pulse-outline" size={20} color={colors.icon} />
-          <Text style={styles.linkText}>Activity & speed</Text>
-          <Ionicons name="chevron-forward" size={16} color={colors.textFaint} />
-        </Touchable>
+        <Section title="Your instructions">
+          <TextInput
+            style={styles.input}
+            value={s.personaExtra}
+            onChangeText={(text) => Settings.set({ personaExtra: text })}
+            placeholder="For every chat. For example: Answer briefly. I’m a nurse; use plain language."
+            placeholderTextColor={colors.ink3}
+            cursorColor={colors.orange}
+            accessibilityLabel="Your instructions"
+            multiline
+            textAlignVertical="top"
+            maxLength={600}
+          />
+        </Section>
 
         <Text style={styles.privacy}>
-          Whisper runs entirely on this phone. Chats, voice, and settings stay on-device. The
-          only network use is downloading models and, if the assistant uses them, web search
-          and web page tools.
+          Chats, voice and settings stay on this phone. Whisper only goes online to download models
+          and, when a request needs it, to search the web, read a page or look up an address.
         </Text>
         <Text style={styles.version}>{versionLine()}</Text>
-      </ScrollView>
+      </KeyboardAwareScrollView>
+    </Screen>
+  );
+}
+
+function voiceLine(): string {
+  const tts = TtsStore.get();
+  if (!tts.enabled) return 'Off';
+  const name = VOICES.find((v) => v.sid === tts.voiceSid)?.name ?? '';
+  return tts.autoSpeak ? `${name} · reads replies aloud` : name;
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  const styles = useThemedStyles(createStyles);
+  return (
+    <View style={styles.section}>
+      <Text style={styles.sectionTitle}>{title}</Text>
+      {children}
     </View>
+  );
+}
+
+function LinkRow({ icon, label, hint, onPress }: { icon: IconName; label: string; hint: string; onPress: () => void }) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(createStyles);
+  return (
+    <Touchable style={styles.link} onPress={onPress} accessibilityRole="button" accessibilityLabel={label} accessibilityHint={hint}>
+      <Icon name={icon} size={20} color={colors.ink2} />
+      <View style={styles.linkWords}>
+        <Text style={styles.linkLabel}>{label}</Text>
+        <Text style={styles.linkHint}>{hint}</Text>
+      </View>
+      <Icon name="chevron-right" size={18} color={colors.ink4} />
+    </Touchable>
   );
 }
 
@@ -165,69 +141,26 @@ function versionLine(): string {
 
 const createStyles = (colors: Colors) =>
   StyleSheet.create({
-    root: { flex: 1, backgroundColor: colors.bg },
-    header: {
-      paddingHorizontal: 16,
-      paddingVertical: 12,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: colors.border,
-    },
-    backRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 4 },
-    back: { color: colors.primary, fontSize: 15 },
-    title: { color: colors.text, fontSize: 18, fontWeight: '700' },
-    content: { padding: 16, gap: 10 },
-    linkRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 10,
-      backgroundColor: colors.surface,
-      borderRadius: 14,
-      paddingHorizontal: 14,
-      paddingVertical: 14,
-      marginBottom: 6,
-    },
-    linkText: { color: colors.text, fontSize: 15, fontWeight: '600', flex: 1 },
-    sectionTitle: { color: colors.text, fontSize: 14, fontWeight: '700', marginTop: 14 },
-    hint: { color: colors.textSecondary, fontSize: 12.5, lineHeight: 18 },
-    chipRow: { flexDirection: 'row', gap: 8 },
-    chip: {
-      flex: 1,
-      alignItems: 'center',
-      gap: 2,
-      backgroundColor: colors.surface,
-      borderRadius: 12,
-      borderWidth: 1.5,
-      borderColor: colors.surface,
-      paddingVertical: 10,
-      paddingHorizontal: 6,
-    },
-    chipOn: { borderColor: colors.primary },
-    chipText: { color: colors.textSecondary, fontSize: 13, fontWeight: '600' },
-    chipTextOn: { color: colors.primary },
-    chipHint: { color: colors.textFaint, fontSize: 10.5 },
+    content: { paddingHorizontal: GUTTER, paddingTop: 4 },
+    link: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 60, paddingHorizontal: 16, paddingVertical: 10 },
+    linkWords: { flex: 1 },
+    linkLabel: { ...type.row, color: colors.ink },
+    linkHint: { ...type.meta, color: colors.ink3 },
+    section: { marginTop: 24, gap: 9 },
+    sectionTitle: { ...type.ui, ...semibold, color: colors.ink2, marginLeft: 4 },
     input: {
-      color: colors.text,
-      backgroundColor: colors.surface,
-      // Without an edge this reads as a paragraph of placeholder text rather
-      // than as something you can type into — surface sits too close to bg.
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.border,
-      borderRadius: 12,
-      paddingHorizontal: 14,
-      paddingVertical: 10,
-      fontSize: 14,
-      minHeight: 72,
-      textAlignVertical: 'top',
+      ...type.body,
+      color: colors.ink,
+      fontSize: 15,
+      lineHeight: 22,
+      minHeight: 76,
+      backgroundColor: colors.sheet,
+      borderRadius: radius.lg,
+      borderWidth: 1,
+      borderColor: colors.line,
+      paddingHorizontal: 16,
+      paddingVertical: 13,
     },
-    privacy: {
-      color: colors.textFaint,
-      fontSize: 12,
-      lineHeight: 17,
-      marginTop: 20,
-    },
-    version: {
-      color: colors.textFaint,
-      fontSize: 11,
-      marginTop: 8,
-    },
+    privacy: { ...type.meta, color: colors.ink3, marginTop: 24, marginHorizontal: 4 },
+    version: { ...type.meta, color: colors.ink3, marginTop: 10, marginHorizontal: 4 },
   });

@@ -1,138 +1,130 @@
-// The two palettes. Every color in the app comes from here — no component
-// should carry a literal hex, so that adding or retuning a theme is a change
-// in one file.
+// The two palettes. Every colour in the app comes from here: no component
+// carries a literal hex, so retuning the look is a change in one file.
 //
-// The red/violet split is semantic, not decorative:
-//   primary (red)   — things you tap to commit: Send, CTAs, the active model,
-//                     destructive confirmations. Also the brand mark.
-//   accent (violet) — the voice surface only: the live-mode entry point, the
-//                     orb, the waveform. Nothing else uses violet, so violet
-//                     on screen always means "this is about talking".
-//   neutral greys   — chrome icons: menu, settings, models, chevrons, delete.
-// Anything that doesn't fit one of those three is a bug in the design, not a
-// reason for a fourth hue.
+// The light one is the website's (whisper.saradhi.dev/design, styles/tokens.css
+// in its repo), value for value. The dark one is the website's "night" surface,
+// with the steps it lacks filled in.
 //
-// One refinement: back links stay primary even though they're navigation, not a
-// commit — a grey text link reads as disabled, and every platform tints back
-// navigation with the brand color. The neutral rule is for icons, not text.
+// What the colours mean:
+//   ink     words, icons, and the buttons that commit to something. White on
+//           the orange is only 3:1, so an orange button could not be read.
+//   orange  "this is happening now": the flower at work, a download, the model
+//           in use, the voice. For orange words use `deep`.
+//   green   done, allowed, ready.
+//   danger  something failed or will be deleted. The website has no such thing;
+//           here it is needed.
+// Anything that fits none of these is a flaw in the design, not a reason for
+// another hue. The two drawings of light have shades of their own, next to
+// their shaders: src/splash/dawn.ts and src/ui/glow.ts.
 
 export type Colors = {
+  /** The page. */
   bg: string;
-  surface: string;
-  /** Recessed block inside a surface: code fences, quotes. */
-  surfaceSunken: string;
-  /** The user's message bubble. A plain neutral grey, deliberately NOT a
-   *  red-family tint: a sent message is not a control, and an off-hue fill
-   *  (primarySoft read as maroon on dark) made the transcript look like two
-   *  unrelated colour schemes. Assistant replies have no fill at all. */
+  /** Lies on the page: cards, the message box. */
+  sheet: string;
+  /** A recess in either: quiet buttons, code, the track of a control. */
+  well: string;
+  /** What the user said. */
   bubble: string;
-  border: string;
-  /** Emphasized border for active/selected cards. */
-  borderStrong: string;
-  text: string;
-  textSecondary: string;
-  textFaint: string;
-  /** Chrome icons — navigation, disclosure, anything not action or voice. */
-  icon: string;
 
-  primary: string;
-  primaryDeep: string;
-  /** Tinted background for red-family chips and section headers. */
-  primarySoft: string;
-  onPrimary: string;
+  /** Hairlines, and a firmer one for edges that mean something. */
+  line: string;
+  lineStrong: string;
 
-  accent: string;
-  accentDeep: string;
-  /** Lightest violet in the ramp — the orb's speaking state. */
-  accentSoft: string;
+  /** Text, in three steps. All of them can be read on bg, sheet and well. */
+  ink: string;
+  ink2: string;
+  ink3: string;
+  /** For marks, never for words. */
+  ink4: string;
 
-  success: string;
-  successBg: string;
+  orange: string;
+  /** Orange for words and small icons. */
+  deep: string;
+  /** Orange as a ground, under `deep`. */
+  soft: string;
+  /** The large flower of voice mode, from top to bottom. */
+  petals: [string, string];
+  green: string;
   danger: string;
-  dangerBg: string;
-  warn: string;
 
-  /** Switch knob. Not `bg`: a knob painted the page color reads as a hole
-   *  bitten out of the track rather than as a control, which is exactly how it
-   *  failed on dark. It must stay light in BOTH themes — the knob's job is to
-   *  be the bright thing riding the track. */
-  switchThumb: string;
+  /** The buttons that commit, and what is written on them. */
+  button: string;
+  onButton: string;
+  /** The empty part of a progress bar. */
+  track: string;
+  /** The part of a segmented control that lies on its track. */
+  thumb: string;
+  /** The knob of a switch. Light in both themes, or it reads as a hole. */
+  knob: string;
 
-  /** Modal/drawer backdrop. */
+  /** Over the app, behind the menu. */
   scrim: string;
-  /** Drop shadow color (shadows must invert or they vanish on dark). */
-  shadow: string;
+  /** For things that float a little (pills, thumbs) and a lot (the message box). */
+  lift: string;
+  float: string;
 };
 
-// Light surfaces are neutral greys. They used to carry a pink cast (#faf4f4,
-// borders #f0e2e2) that, beside a neutral message bubble, made the composer,
-// code spans and cards look like they belonged to a different app. The brand
-// red stays on the things you tap; the page itself stays out of the way.
 export const lightColors: Colors = {
-  bg: '#ffffff',
-  surface: '#f7f7f8',
-  surfaceSunken: '#f0f0f2',
-  bubble: '#f0f0f2',
-  border: '#e6e5e9',
-  borderStrong: '#ef524e',
-  text: '#1c1622',
-  textSecondary: '#726a72',
-  textFaint: '#8f8b94',
-  icon: '#726a72',
+  bg: '#f7f6f2',
+  sheet: '#ffffff',
+  well: '#efede6',
+  bubble: '#efede6',
 
-  primary: '#e5322b',
-  primaryDeep: '#c81e1e',
-  primarySoft: '#fdf0ef',
-  onPrimary: '#ffffff',
+  line: '#e4e1da',
+  lineStrong: '#d2cdc2',
 
-  accent: '#7c5cfc',
-  accentDeep: '#6d28d9',
-  accentSoft: '#a78bfa',
+  ink: '#26201a',
+  ink2: '#57514a',
+  ink3: '#6f685f',
+  ink4: '#b9b3a8',
 
-  success: '#2e9e5b',
-  successBg: '#e7f6ec',
-  danger: '#c81e1e',
-  dangerBg: '#fdeceb',
-  warn: '#b45309',
+  orange: '#f2670d',
+  deep: '#b34700',
+  soft: '#fde8d6',
+  petals: ['#f8944d', '#f2670d'],
+  green: '#2a7549',
+  danger: '#b3261e',
 
-  switchThumb: '#ffffff',
+  button: '#26201a',
+  onButton: '#ffffff',
+  track: '#e4e1da',
+  thumb: '#ffffff',
+  knob: '#ffffff',
 
-  scrim: 'rgba(20,12,18,0.35)',
-  shadow: '#000000',
+  scrim: 'rgba(38,32,26,0.32)',
+  lift: '0 1px 2px #3c28140f, 0 4px 12px -4px #3c28141f',
+  float: '0 1px 2px #3c230f14, 0 24px 48px -20px #5a2d0a59',
 };
 
-// Warm-neutral dark rather than pure black: the brand red sits badly on #000,
-// and OLED-black surfaces make the red bloom. Reds and violets are lightened
-// because the light-theme values fail contrast against a dark background.
 export const darkColors: Colors = {
-  bg: '#141119',
-  surface: '#1e1a24',
-  surfaceSunken: '#262130',
-  bubble: '#2a2830',
-  border: '#2f2937',
-  borderStrong: '#ff6b62',
-  text: '#f4f1f6',
-  textSecondary: '#a79fae',
-  textFaint: '#736b7c',
-  icon: '#a79fae',
+  bg: '#1e1914',
+  sheet: '#29231d',
+  well: '#17130f',
+  bubble: '#2f2820',
 
-  primary: '#ff5f56',
-  primaryDeep: '#ff8079',
-  primarySoft: '#2d1c1e',
-  onPrimary: '#1a1016',
+  line: '#3a322a',
+  lineStrong: '#51473c',
 
-  accent: '#9b82ff',
-  accentDeep: '#b8a4ff',
-  accentSoft: '#cbbcff',
+  ink: '#f5eee4',
+  ink2: '#b3a797',
+  ink3: '#9c9080',
+  ink4: '#665b4f',
 
-  success: '#4ec97f',
-  successBg: '#15301f',
-  danger: '#ff6b62',
-  dangerBg: '#361d1d',
-  warn: '#e3a63f',
+  orange: '#ff9a52',
+  deep: '#ffad70',
+  soft: '#432a18',
+  petals: ['#ffc48f', '#ff8a3a'],
+  green: '#86cfa0',
+  danger: '#ff8d80',
 
-  switchThumb: '#f4f1f6',
+  button: '#f5eee4',
+  onButton: '#26201a',
+  track: '#3a322a',
+  thumb: '#3a322a',
+  knob: '#f5eee4',
 
-  scrim: 'rgba(0,0,0,0.6)',
-  shadow: '#000000',
+  scrim: 'rgba(0,0,0,0.55)',
+  lift: '0 1px 2px #0000002e, 0 4px 12px -4px #0000005c',
+  float: '0 1px 2px #00000024, 0 24px 48px -20px #00000099',
 };

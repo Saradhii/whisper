@@ -12,7 +12,7 @@
 // Half-duplex: while the assistant transcribes or thinks, mic frames are
 // dropped (still counted, so mic health stays visible); while it speaks the
 // mic is released; listening re-arms a moment after playback ends so the tail
-// of its own voice is not taken for the user. Tapping the orb interrupts a reply (or ends the user's
+// of its own voice is not taken for the user. Tapping the flower interrupts a reply (or ends the user's
 // turn early); the screen's End button disposes the session.
 //
 // The screen (app/live.tsx) renders `LiveState` and nothing else; all timing,
@@ -296,7 +296,7 @@ export class LiveSession {
     this.listen();
   }
 
-  /** Tap on the orb: interrupt the assistant, or end the user's turn now. */
+  /** Tap on the flower: interrupt the assistant, or end the user's turn now. */
   tap(): void {
     const { phase } = this.state;
     if (phase === 'speaking' || phase === 'thinking' || phase === 'transcribing') {

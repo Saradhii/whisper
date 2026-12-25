@@ -13,10 +13,10 @@ import Animated, {
 import { useThemedStyles, type Colors } from '@/src/theme';
 import { currentAmplitude } from './recorder';
 
-const BAR_COUNT = 28;
+const BAR_COUNT = 36;
 const TICK_MS = 70;
 
-// The bar style is passed in rather than looked up per bar: 28 of these mount
+// The bar style is passed in rather than looked up per bar: 36 of these mount
 // at once and they all share one style.
 function Bar({
   levels,
@@ -74,7 +74,6 @@ const createStyles = (colors: Colors) =>
     bar: {
       width: 3,
       borderRadius: 2,
-      // Violet, not red: the waveform is part of the voice surface.
-      backgroundColor: colors.accent,
+      backgroundColor: colors.orange,
     },
   });

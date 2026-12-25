@@ -6,7 +6,6 @@ import * as Notifications from 'expo-notifications';
 import { router, useLocalSearchParams } from 'expo-router';
 import { memo, useEffect, useState, useSyncExternalStore } from 'react';
 import {
-  Alert,
   ScrollView,
   StyleSheet,
   Text,
@@ -15,15 +14,17 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Ionicons } from '@expo/vector-icons';
-
 import * as Engine from '@/src/engine/runtime';
 import { formatBytes, isShortOfMemory, type ModelSpec } from '@/src/models/catalog';
 import * as ModelManager from '@/src/models/ModelManager';
-import { Touchable, useTheme, useThemedStyles, type Colors } from '@/src/theme';
+import { radius, semibold, Touchable, type, useTheme, useThemedStyles, type Colors } from '@/src/theme';
+import { Button } from '@/src/ui/Button';
+import { Card, InUse, Progress } from '@/src/ui/Card';
+import { ask, tell } from '@/src/ui/Dialog';
+import { Icon } from '@/src/ui/Icon';
+import { GUTTER, Screen } from '@/src/ui/Screen';
 
 export default function Models() {
-  const { colors } = useTheme();
   const styles = useThemedStyles(createStyles);
   const insets = useSafeAreaInsets();
   const version = useSyncExternalStore(ModelManager.subscribe, ModelManager.getVersion);
@@ -51,42 +52,39 @@ export default function Models() {
       void ModelManager.cancelDownload(spec.id);
       return;
     }
-    Alert.alert('Cancel download?', `The ${formatBytes(written)} downloaded so far will be deleted. Pause keeps it so you can resume later.`, [
-      { text: 'Keep downloading', style: 'cancel' },
-      { text: 'Delete partial file', style: 'destructive', onPress: () => void ModelManager.cancelDownload(spec.id) },
-    ]);
+    ask({
+      title: 'Cancel the download?',
+      message: `The ${formatBytes(written)} downloaded so far will be deleted. Pause keeps it, so you can resume later.`,
+      choices: [{ label: 'Delete what is here', kind: 'delete', onPress: () => void ModelManager.cancelDownload(spec.id) }],
+      cancel: 'Keep downloading',
+    });
   };
 
   const confirmDelete = (spec: ModelSpec) => {
-    Alert.alert('Delete model?', `${spec.name} will be removed from this device.`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          if (active?.id === spec.id) await Engine.release(); // free native memory first
-          await ModelManager.remove(spec);
-        },
-      },
-    ]);
+    const remove = async () => {
+      if (active?.id === spec.id) await Engine.release(); // free native memory first
+      await ModelManager.remove(spec);
+    };
+    ask({
+      title: `Delete ${spec.name}?`,
+      message: `This frees ${formatBytes(spec.sizeBytes)} on this phone. Your chats are kept. To use the model again you have to download it again.`,
+      choices: [{ label: 'Delete', kind: 'delete', onPress: () => void remove() }],
+    });
   };
 
   const confirmRemoveOld = () => {
-    Alert.alert(
-      'Delete old files?',
-      `Models from earlier versions of Whisper${old.models ? '' : ', and test recordings,'} do not work with this one. Deleting them frees ${formatBytes(old.bytes)}. Your chats are kept.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Delete', style: 'destructive', onPress: () => void ModelManager.removeOldFiles() },
-      ],
-    );
+    ask({
+      title: 'Delete old files?',
+      message: `Models from earlier versions of Whisper${old.models ? '' : ', and test recordings,'} do not work with this one. Deleting them frees ${formatBytes(old.bytes)}. Your chats are kept.`,
+      choices: [{ label: 'Delete', kind: 'delete', onPress: () => void ModelManager.removeOldFiles() }],
+    });
   };
 
   const runDownload = async (spec: ModelSpec, mobile: boolean) => {
     // For the progress in the notification bar. It downloads without it, too.
     await Notifications.requestPermissionsAsync().catch(() => {});
     await ModelManager.download(spec, { mobile }).catch((e: unknown) => {
-      Alert.alert('Download failed', e instanceof Error ? e.message : String(e));
+      tell('The download failed', e instanceof Error ? e.message : String(e));
     });
   };
 
@@ -104,22 +102,22 @@ export default function Models() {
       ? `${formatBytes(status.bytesWritten)} is already here.`
       : `This is a one-time ${formatBytes(spec.sizeBytes)} download. It goes on when you leave the app, and a notification shows how far it is.`;
     if (free) {
-      Alert.alert(`Download ${spec.name}?`, about, [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Download', onPress: () => void runDownload(spec, false) },
-      ]);
+      ask({
+        title: `Download ${spec.name}?`,
+        message: about,
+        choices: [{ label: 'Download', onPress: () => void runDownload(spec, false) }],
+      });
       return;
     }
     const where = connection === 'none' ? 'You are offline.' : 'You are not on Wi-Fi.';
-    Alert.alert(
-      `${status.paused ? 'Resume' : 'Download'} ${spec.name}?`,
-      `${about}\n\n${where} On mobile data it uses up your plan.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Use mobile data', onPress: () => void runDownload(spec, true) },
-        { text: 'Wait for Wi-Fi', onPress: () => void runDownload(spec, false) },
+    ask({
+      title: `${status.paused ? 'Resume' : 'Download'} ${spec.name}?`,
+      message: `${about}\n\n${where} On mobile data it uses up your plan.`,
+      choices: [
+        { label: 'Wait for Wi-Fi', onPress: () => void runDownload(spec, false) },
+        { label: 'Use mobile data', onPress: () => void runDownload(spec, true) },
       ],
-    );
+    });
   };
 
   // The Resume button on the notification leads here.
@@ -134,37 +132,24 @@ export default function Models() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per tap
   }, [resume]);
 
-  return (
-    <View style={[styles.root, { paddingTop: insets.top }]}>
-      <View style={styles.header}>
-        <Touchable style={styles.backRow} onPress={() => router.back()} hitSlop={12}>
-          <Ionicons name="chevron-back" size={18} color={colors.primary} />
-          <Text style={styles.back}>Chat</Text>
-        </Touchable>
-        <Text style={styles.title}>Models</Text>
-        <Text style={styles.subtitle}>
-          {deviceRam ? `${formatBytes(deviceRam)} RAM` : 'RAM unknown'}
-          {freeDisk != null ? ` · ${formatBytes(freeDisk)} free storage` : ''}
-        </Text>
-      </View>
+  const facts = [
+    deviceRam ? `This phone has ${formatBytes(deviceRam)} of memory` : '',
+    freeDisk != null ? `${formatBytes(freeDisk)} of storage free` : '',
+  ].filter(Boolean);
 
-      <ScrollView contentContainerStyle={[styles.listContent, { paddingBottom: insets.bottom + 24 }]}>
+  return (
+    <Screen title="Models" subtitle={facts.join(' · ')}>
+      <ScrollView contentContainerStyle={[styles.list, { paddingBottom: insets.bottom + 24 }]} keyboardShouldPersistTaps="handled">
         {old.bytes > 0 ? (
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>Free up {formatBytes(old.bytes)}</Text>
-            <Text style={styles.cardDesc}>
+          <Card style={styles.card}>
+            <Text style={styles.name}>Free up {formatBytes(old.bytes)}</Text>
+            <Text style={styles.about}>
               Files from the previous engine are still on this phone. This version cannot use them.
             </Text>
             <View style={styles.actions}>
-              <Touchable
-                style={styles.btnGhost}
-                onPress={confirmRemoveOld}
-                accessibilityRole="button"
-                accessibilityLabel="Delete old files">
-                <Text style={styles.btnDanger}>Delete old files</Text>
-              </Touchable>
+              <Button label="Delete old files" kind="danger" style={styles.flush} onPress={confirmRemoveOld} />
             </View>
-          </View>
+          </Card>
         ) : null}
         {ModelManager.allModels().map((item) => (
           <ModelRow
@@ -183,7 +168,7 @@ export default function Models() {
         ))}
         <AddCustomModel />
       </ScrollView>
-    </View>
+    </Screen>
   );
 }
 
@@ -214,98 +199,66 @@ const ModelRow = memo(
     onDelete: () => void;
     onUse: () => void;
   }) {
-    const { colors } = useTheme();
     const styles = useThemedStyles(createStyles);
     const ramRisk = isShortOfMemory(spec, deviceRam);
+    const under = status.downloading || status.paused;
 
-  return (
-    <View style={styles.card}>
-      <View style={styles.cardHeader}>
-        <Text style={styles.cardTitle}>{spec.name}</Text>
-        {spec.suggested ? (
-          <View style={styles.suggestedTag}>
-            {/* Filled, not outline: at 11px an outline sparkle is mud. */}
-            <Ionicons name="sparkles" size={11} color={colors.primaryDeep} />
-            <Text style={styles.suggestedText}>Suggested</Text>
-          </View>
-        ) : null}
-        {isActive ? <Text style={styles.activeBadge}>ACTIVE</Text> : null}
-      </View>
-      <Text style={styles.cardDesc}>{spec.description}</Text>
-      <Text style={styles.cardMeta}>
-        {spec.sizeBytes > 0 ? `${formatBytes(spec.sizeBytes)} download` : 'size unknown'}
-        {spec.minRamBytes > 0 ? ` · needs ${formatBytes(spec.minRamBytes)}+ RAM` : ''}
-      </Text>
-      {ramRisk ? (
-        <View style={styles.warnRow}>
-          <Ionicons name="warning-outline" size={14} color={colors.warn} />
-          <Text style={styles.warn}>
-            This device has {formatBytes(deviceRam!)} RAM — this model will likely crash it.
-          </Text>
-        </View>
-      ) : null}
-
-      {status.error ? (
-        <View style={styles.warnRow}>
-          <Ionicons name="warning-outline" size={14} color={colors.warn} />
-          <Text style={styles.warn}>{status.error}</Text>
-        </View>
-      ) : null}
-
-      {status.downloading || status.paused ? (
-        <>
-          <View style={styles.progressRow}>
-            <View style={styles.progressTrack}>
-              <View style={[styles.progressFill, { width: `${status.progress * 100}%` }]} />
-            </View>
-            <Text style={styles.progressText}>{Math.round(status.progress * 100)}%</Text>
-          </View>
-          <View style={styles.actions}>
-            <Text style={styles.progressBytes} numberOfLines={2}>
-              {downloadLine(status)}
-            </Text>
-            {status.phase === 'waiting' && !status.mobile ? (
-              <Touchable style={styles.btnGhost} onPress={onUseMobileData} accessibilityRole="button" accessibilityLabel={`Use mobile data for ${spec.name}`}>
-                <Text style={styles.btnGhostText}>Use mobile data</Text>
-              </Touchable>
-            ) : status.downloading ? (
-              <Touchable style={styles.btnGhost} onPress={onPause} accessibilityRole="button" accessibilityLabel={`Pause download of ${spec.name}`}>
-                <Text style={styles.btnGhostText}>Pause</Text>
-              </Touchable>
-            ) : (
-              <Touchable style={styles.btn} onPress={onDownload} accessibilityRole="button" accessibilityLabel={`Resume download of ${spec.name}`}>
-                <Text style={styles.btnText}>Resume</Text>
-              </Touchable>
-            )}
-            <Touchable style={styles.btnGhost} onPress={onCancel} accessibilityRole="button" accessibilityLabel={`Cancel download of ${spec.name}`}>
-              <Text style={styles.btnGhostText}>Cancel</Text>
-            </Touchable>
-          </View>
-          {status.downloading ? (
-            <Text style={styles.cardMeta}>You can leave the app. It goes on, and tells you when it is ready.</Text>
+    return (
+      <Card style={styles.card}>
+        <View style={styles.head}>
+          <Text style={styles.name}>{spec.name}</Text>
+          {under ? (
+            <Text style={styles.percent}>{Math.round(status.progress * 100)}%</Text>
+          ) : isActive ? (
+            <InUse />
+          ) : spec.suggested ? (
+            <Text style={styles.suggested}>Suggested</Text>
           ) : null}
-        </>
-      ) : (
-        <View style={styles.actions}>
-          {status.installed ? (
-            <>
-              {!isActive ? (
-                <Touchable style={styles.btn} onPress={onUse} accessibilityRole="button" accessibilityLabel={`Use ${spec.name}`}>
-                  <Text style={styles.btnText}>Use</Text>
-                </Touchable>
-              ) : null}
-              <Touchable style={styles.btnGhost} onPress={onDelete} accessibilityRole="button" accessibilityLabel={`Delete ${spec.name}`}>
-                <Text style={styles.btnDanger}>Delete</Text>
-              </Touchable>
-            </>
-          ) : (
-            <Touchable style={styles.btn} onPress={onDownload} accessibilityRole="button" accessibilityLabel={`Download ${spec.name}`}>
-              <Text style={styles.btnText}>Download</Text>
-            </Touchable>
-          )}
         </View>
-      )}
-    </View>
+        <Text style={styles.about}>{spec.description}</Text>
+
+        {ramRisk ? (
+          <Warning>
+            {`This phone has ${formatBytes(deviceRam!)} of memory. This model will likely crash it.`}
+          </Warning>
+        ) : null}
+        {status.error ? <Warning>{status.error}</Warning> : null}
+
+        {under ? (
+          <>
+            <Progress value={status.progress} style={styles.progress} />
+            <Text style={styles.facts}>{downloadLine(status)}</Text>
+            <View style={styles.actions}>
+              {status.phase === 'waiting' && !status.mobile ? (
+                <Button label="Use mobile data" kind="quiet" onPress={onUseMobileData} accessibilityLabel={`Use mobile data for ${spec.name}`} />
+              ) : status.downloading ? (
+                <Button label="Pause" kind="quiet" onPress={onPause} accessibilityLabel={`Pause download of ${spec.name}`} />
+              ) : (
+                <Button label="Resume" onPress={onDownload} accessibilityLabel={`Resume download of ${spec.name}`} />
+              )}
+              <Button label="Cancel" kind="plain" onPress={onCancel} accessibilityLabel={`Cancel download of ${spec.name}`} />
+            </View>
+            {status.downloading ? (
+              <Text style={styles.facts}>You can leave the app. The download goes on, and a notification tells you when it is ready.</Text>
+            ) : null}
+          </>
+        ) : (
+          <View style={styles.foot}>
+            <Text style={[styles.facts, styles.flex]}>
+              {spec.sizeBytes > 0 ? formatBytes(spec.sizeBytes) : 'Size unknown'}
+              {spec.minRamBytes > 0 ? ` · needs ${formatBytes(spec.minRamBytes)} of memory` : ''}
+            </Text>
+            {status.installed ? (
+              <>
+                <Button label="Delete" kind="danger" style={isActive && styles.flushRight} onPress={onDelete} accessibilityLabel={`Delete ${spec.name}`} />
+                {!isActive ? <Button label="Use" onPress={onUse} accessibilityLabel={`Use ${spec.name}`} /> : null}
+              </>
+            ) : (
+              <Button label="Download" onPress={onDownload} accessibilityLabel={`Download ${spec.name}`} />
+            )}
+          </View>
+        )}
+      </Card>
     );
   },
   (prev, next) =>
@@ -314,6 +267,17 @@ const ModelRow = memo(
     prev.deviceRam === next.deviceRam &&
     prev.status === next.status, // replaced whenever it changes
 );
+
+function Warning({ children }: { children: string }) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(createStyles);
+  return (
+    <View style={styles.warning}>
+      <Icon name="triangle-alert" size={16} color={colors.danger} />
+      <Text style={styles.warningText}>{children}</Text>
+    </View>
+  );
+}
 
 function formatDuration(sec: number): string {
   if (sec < 60) return `${Math.max(1, Math.round(sec))} s`;
@@ -354,26 +318,30 @@ function AddCustomModel() {
       setName('');
       setModelUrl('');
     } catch (e) {
-      Alert.alert('Invalid model', e instanceof Error ? e.message : String(e));
+      tell('This does not work as a model', e instanceof Error ? e.message : String(e));
     }
   };
 
   if (!open) {
     return (
-      <Touchable style={styles.advancedRow} onPress={() => setOpen(true)} hitSlop={8}>
-        <Text style={styles.advancedToggle}>Advanced: add your own model</Text>
-        <Ionicons name="chevron-forward" size={15} color={colors.textFaint} />
+      <Touchable
+        style={styles.own}
+        onPress={() => setOpen(true)}
+        accessibilityRole="button"
+        accessibilityLabel="Add your own model">
+        <Text style={styles.ownText}>Add your own model</Text>
+        <Icon name="chevron-right" size={18} color={colors.ink3} />
       </Touchable>
     );
   }
 
   return (
-    <View style={styles.card}>
-      <Touchable style={styles.advancedRow} onPress={() => setOpen(false)} hitSlop={8}>
-        <Text style={styles.cardTitle}>Add a model</Text>
-        <Ionicons name="chevron-down" size={16} color={colors.text} />
+    <Card style={styles.card}>
+      <Touchable style={styles.head} onPress={() => setOpen(false)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Close">
+        <Text style={styles.name}>Add your own model</Text>
+        <Icon name="chevron-down" size={18} color={colors.ink3} />
       </Touchable>
-      <Text style={styles.cardDesc}>
+      <Text style={styles.about}>
         For other builds of Gemma 4, such as fine-tuned ones. Paste the direct link to a .litertlm
         file on Hugging Face (the one with “resolve/main” in it).
       </Text>
@@ -382,103 +350,63 @@ function AddCustomModel() {
         value={name}
         onChangeText={setName}
         placeholder="Name (optional)"
-        placeholderTextColor={colors.textFaint}
+        placeholderTextColor={colors.ink3}
+        cursorColor={colors.orange}
       />
       <TextInput
         style={styles.input}
         value={modelUrl}
         onChangeText={setModelUrl}
         placeholder="Link to the .litertlm file"
-        placeholderTextColor={colors.textFaint}
+        placeholderTextColor={colors.ink3}
+        cursorColor={colors.orange}
         autoCapitalize="none"
         autoCorrect={false}
       />
       <View style={styles.actions}>
-        <Touchable style={[styles.btn, !modelUrl.trim() && styles.btnDisabled]} onPress={add}>
-          <Text style={styles.btnText}>Add</Text>
-        </Touchable>
+        <Button label="Add" onPress={add} disabled={!modelUrl.trim()} />
       </View>
-    </View>
+    </Card>
   );
 }
 
 const createStyles = (colors: Colors) =>
   StyleSheet.create({
-    root: { flex: 1, backgroundColor: colors.bg },
-    header: {
-      paddingHorizontal: 16,
-      paddingVertical: 12,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: colors.border,
-    },
-    backRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 4 },
-    back: { color: colors.primary, fontSize: 15 },
-    title: { color: colors.text, fontSize: 18, fontWeight: '700' },
-    subtitle: { color: colors.textSecondary, fontSize: 12, marginTop: 2 },
-    listContent: { padding: 12, gap: 14 },
-    card: {
-      backgroundColor: colors.surface,
-      borderRadius: 14,
-      padding: 14,
-      gap: 6,
-    },
-    suggestedTag: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 3,
-      backgroundColor: colors.primarySoft,
-      borderRadius: 8,
-      paddingHorizontal: 7,
-      paddingVertical: 3,
-    },
-    suggestedText: { color: colors.primaryDeep, fontSize: 11, fontWeight: '700' },
-    cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-    cardTitle: { color: colors.text, fontSize: 15, fontWeight: '600', flexShrink: 1 },
-    activeBadge: { color: colors.primary, fontSize: 11, fontWeight: '700' },
-    cardDesc: { color: colors.textSecondary, fontSize: 13, lineHeight: 18 },
-    cardMeta: { color: colors.textFaint, fontSize: 12 },
-    warnRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 5 },
-    warn: { color: colors.warn, fontSize: 12, lineHeight: 17, flex: 1 },
-    actions: { flexDirection: 'row', gap: 10, marginTop: 6, alignItems: 'center' },
-    btn: {
-      backgroundColor: colors.primary,
-      borderRadius: 14,
-      paddingHorizontal: 16,
-      paddingVertical: 8,
-    },
-    btnDisabled: { opacity: 0.4 },
-    btnText: { color: colors.onPrimary, fontWeight: '600', fontSize: 13 },
-    btnGhost: { paddingHorizontal: 10, paddingVertical: 8 },
-    btnGhostText: { color: colors.textSecondary, fontSize: 13 },
-    btnDanger: { color: colors.danger, fontSize: 13 },
-    progressRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 6 },
-    progressTrack: {
-      flex: 1,
-      height: 6,
-      borderRadius: 3,
-      backgroundColor: colors.border,
-      overflow: 'hidden',
-    },
-    progressFill: { height: 6, borderRadius: 3, backgroundColor: colors.primary },
-    progressText: { color: colors.textSecondary, fontSize: 12, width: 36, textAlign: 'right' },
-    progressBytes: { color: colors.textSecondary, fontSize: 12, flex: 1 },
+    flex: { flex: 1 },
+    list: { paddingHorizontal: GUTTER, paddingTop: 4, gap: 12 },
+    card: { padding: 16, gap: 8 },
+    head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+    name: { ...type.heading, color: colors.ink, flexShrink: 1 },
+    percent: { ...semibold, color: colors.deep, fontSize: 15, letterSpacing: -0.3, fontVariant: ['tabular-nums'] },
+    suggested: { ...type.meta, ...semibold, color: colors.deep },
+    about: { ...type.note, color: colors.ink2 },
+    facts: { ...type.meta, color: colors.ink3 },
+    foot: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 40, marginTop: 4 },
+    actions: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 },
+    // Words without a ground line up with the text above them, not with their own padding.
+    flush: { marginLeft: -12 },
+    flushRight: { marginRight: -12 },
+    progress: { marginTop: 6 },
+    warning: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+    warningText: { ...type.meta, color: colors.danger, flex: 1 },
     input: {
-      color: colors.text,
-      backgroundColor: colors.bg,
-      borderRadius: 10,
-      paddingHorizontal: 12,
-      paddingVertical: 8,
-      fontSize: 13,
+      ...type.note,
+      color: colors.ink,
+      lineHeight: undefined,
+      backgroundColor: colors.well,
+      borderRadius: radius.md,
+      paddingHorizontal: 14,
+      paddingVertical: 11,
     },
-    advancedRow: {
+    own: {
       flexDirection: 'row',
       alignItems: 'center',
-      justifyContent: 'center',
-      gap: 4,
-      paddingVertical: 12,
+      justifyContent: 'space-between',
+      minHeight: 52,
+      marginTop: 6,
+      paddingHorizontal: 4,
+      borderTopWidth: 1,
+      borderTopColor: colors.line,
     },
-    advancedToggle: {
-      color: colors.textFaint,
-      fontSize: 13,
-    },
+    ownText: { ...type.row, color: colors.ink2 },
   });
