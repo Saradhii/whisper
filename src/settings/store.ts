@@ -15,6 +15,8 @@ const SettingsSchema = z.object({
   personaExtra: z.string().max(600).catch(''),
   /** Light / dark / follow the OS. Resolved by ThemeProvider. */
   appearance: z.enum(['light', 'dark', 'system']).catch('system'),
+  /** The opening has been played in full once. After that it is the short one. */
+  seenOpening: z.boolean().catch(false),
 });
 
 export type Settings = z.infer<typeof SettingsSchema>;
@@ -24,6 +26,7 @@ const DEFAULTS: Settings = {
   maxTokens: 1024,
   personaExtra: '',
   appearance: 'system',
+  seenOpening: false,
 };
 const PATH = FileSystem.documentDirectory + 'settings.json';
 

@@ -11,9 +11,15 @@ appId: com.whisper.app
       visible: "isn't responding"
     commands:
       - tapOn: "Wait"
+# The first launch, with no model yet: the opening ends on a button.
+- extendedWaitUntil:
+    visible: "Get started"
+    timeout: 120000
+- takeScreenshot: 00-opening
+- tapOn: "Get started"
 - extendedWaitUntil:
     visible: "Choose a model"
-    timeout: 120000
+    timeout: 30000
 - takeScreenshot: 01-first-run
 - assertVisible: '.*set alarms and reminders.*'
 - tapOn: "Choose a model"
