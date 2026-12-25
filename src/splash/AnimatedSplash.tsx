@@ -25,12 +25,13 @@ import {
   useFont,
   type SkFont,
 } from '@shopify/react-native-skia';
-import { useEffect, useMemo, useRef } from 'react';
-import { AccessibilityInfo, PixelRatio, Pressable, StyleSheet, Text } from 'react-native';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AccessibilityInfo, PixelRatio, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
   ReduceMotion,
   runOnJS,
+  useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
   useFrameCallback,
@@ -184,10 +185,11 @@ export default function AnimatedSplash({ opening, onDone }: { opening: Opening; 
   };
 
   // A tap ends the opening. The first one has a button to get to, so there it
-  // jumps ahead to the button instead.
+  // jumps ahead to the button instead. Once that is there, any tap will do:
+  // nobody should have to look for the way out.
   const skip = () => {
     if (opening !== 'welcome') return leave(SKIP_MS);
-    if (clock.get() >= BUTTON.to) return;
+    if (clock.get() >= BUTTON.to) return leave(LEAVE_MS);
     begun.set(true);
     clock.set(withSequence(NEVER, withTiming(END, linear(0.35)), withTiming(END + BREATHE_S, linear(BREATHE_S))));
   };
@@ -204,6 +206,31 @@ export default function AnimatedSplash({ opening, onDone }: { opening: Opening; 
     const k = outCubic(part(t.value, BUTTON.from, BUTTON.to));
     return { opacity: k, transform: [{ translateY: (1 - k) * 10 }] };
   });
+
+  // Once it has come, the button is an ordinary view, drawn by React. Reanimated
+  // can lose an update that meets a React commit. While something moves, the next
+  // frame repairs that; with motion reduced there is one update and no next
+  // frame, and on a busy phone the button stayed invisible.
+  const [buttonThere, setButtonThere] = useState(false);
+  useAnimatedReaction(
+    () => opening === 'welcome' && clock.value >= BUTTON.to,
+    (there, before) => {
+      if (there && !before) runOnJS(setButtonThere)(true);
+    },
+    [opening],
+  );
+  const buttonRow = [styles.buttonRow, { bottom: height - place.buttonY * place.scale }];
+  const button = (
+    <Touchable
+      style={[styles.button, { backgroundColor: look.button }]}
+      // Before it can be seen, a tap there is a tap on the opening.
+      onPress={() => (clock.get() < BUTTON.from ? skip() : leave(LEAVE_MS))}
+      accessibilityRole="button">
+      <Text style={[styles.buttonText, { color: look.onButton }]} maxFontSizeMultiplier={1.3}>
+        Get started
+      </Text>
+    </Touchable>
+  );
 
   return (
     <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: look.ground }, overlayStyle]}>
@@ -229,21 +256,15 @@ export default function AnimatedSplash({ opening, onDone }: { opening: Opening; 
           </Group>
         </Canvas>
       </Pressable>
-      {opening === 'welcome' ? (
-        <Animated.View
-          style={[styles.buttonRow, { bottom: height - place.buttonY * place.scale }, buttonStyle]}
-          pointerEvents="box-none">
-          <Touchable
-            style={[styles.button, { backgroundColor: look.button }]}
-            // Before it can be seen, a tap there is a tap on the opening.
-            onPress={() => (clock.get() < BUTTON.from ? skip() : leave(LEAVE_MS))}
-            accessibilityRole="button">
-            <Text style={[styles.buttonText, { color: look.onButton }]} maxFontSizeMultiplier={1.3}>
-              Get started
-            </Text>
-          </Touchable>
+      {opening !== 'welcome' ? null : buttonThere ? (
+        <View style={buttonRow} pointerEvents="box-none">
+          {button}
+        </View>
+      ) : (
+        <Animated.View style={[buttonRow, buttonStyle]} pointerEvents="box-none">
+          {button}
         </Animated.View>
-      ) : null}
+      )}
     </Animated.View>
   );
 }
