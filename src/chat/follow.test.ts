@@ -80,5 +80,13 @@ describe('getting to the end', () => {
     expect(stopped.moves()).toBe(1);
   });
 
+  it('does not believe a place beyond the end', () => {
+    // The keyboard (300) closed, and the event that said so was left out. Then
+    // a card of 150 came in: counted from the old place, it is in view.
+    const keyboardOpen = s(700, 1000, 300);
+    expect(atEnd(keyboardOpen, 1150, 600)).toBe(false);
+    expect(atEnd(s(550, 1150, 600), 1150, 600)).toBe(true);
+  });
+
   it('knows a list that fits on the screen has no end to go to', () => expect(atEnd(null, 300, 600)).toBe(true));
 });

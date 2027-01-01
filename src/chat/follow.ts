@@ -36,9 +36,16 @@ export function scrollToEnd(list: { getScrollResponder(): unknown } | null, anim
   view?.scrollToEnd({ animated });
 }
 
-/** Is the last thing in the list in view? `last` is where it last said it was. */
+/**
+ * Is the last thing in the list in view? `last` is where it last said it was.
+ *
+ * That can be out of date: React Native leaves out scroll events that follow
+ * each other closely. When the keyboard closes, the list moves up, and without
+ * that event it seems to be beyond its end. Taking that for the end left a card
+ * that came in next, and its buttons, below the edge of the screen.
+ */
 export const atEnd = (last: Scroll | null, content: number, view: number): boolean =>
-  content - view - (last?.y ?? 0) < 2;
+  Math.abs(Math.max(0, content - view) - (last?.y ?? 0)) < 2;
 
 /** How long to wait before looking whether the list got there, in ms. */
 const LOOK_AFTER = [50, 150, 400, 1000, 2500];
