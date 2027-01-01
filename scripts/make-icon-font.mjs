@@ -11,7 +11,7 @@
 // src/ui/icons.gen.ts may rely on the numbers.
 //
 // Outputs:
-//   assets/icons.otf
+//   assets/WhisperIcons.otf
 //   src/ui/icons.gen.ts   name -> code point
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -116,7 +116,7 @@ const glyphs = [
   }),
 ];
 const font = new opentype.Font({ familyName: 'Whisper Icons', styleName: 'Regular', unitsPerEm: EM, ascender: EM, descender: 0, glyphs });
-writeFileSync(join(ROOT, 'assets/icons.otf'), new Uint8Array(font.toArrayBuffer()));
+writeFileSync(join(ROOT, 'assets/WhisperIcons.otf'), new Uint8Array(font.toArrayBuffer()));
 
 const key = (name) => (/^\w+$/.test(name) ? name : `'${name}'`);
 writeFileSync(

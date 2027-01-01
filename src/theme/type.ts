@@ -3,22 +3,9 @@
 // A weight is a font file of its own here: Android does not find "600" inside a
 // family that was loaded at run time and would draw a false bold. So a style
 // takes one of these faces and never a fontWeight.
-import { GeistMono_400Regular } from '@expo-google-fonts/geist-mono/400Regular';
-import { InstrumentSans_400Regular } from '@expo-google-fonts/instrument-sans/400Regular';
-import { InstrumentSans_400Regular_Italic } from '@expo-google-fonts/instrument-sans/400Regular_Italic';
-import { InstrumentSans_500Medium } from '@expo-google-fonts/instrument-sans/500Medium';
-import { InstrumentSans_600SemiBold } from '@expo-google-fonts/instrument-sans/600SemiBold';
 import type { TextStyle } from 'react-native';
 
-/** Loaded by the root layout before anything is on screen. */
-export const FONTS = {
-  InstrumentSans_400Regular,
-  InstrumentSans_400Regular_Italic,
-  InstrumentSans_500Medium,
-  InstrumentSans_600SemiBold,
-  GeistMono_400Regular,
-  WhisperIcons: require('@/assets/icons.otf') as number,
-};
+import type { FONTS } from './fonts';
 
 const face = (fontFamily: keyof typeof FONTS) => ({ fontFamily }) as const;
 export const regular = face('InstrumentSans_400Regular');
