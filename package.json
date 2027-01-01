@@ -3,7 +3,7 @@
   "main": "expo-router/entry",
   "version": "1.0.0",
   "scripts": {
-    "start": "expo start --dev-client",
+    "start": "expo start",
     "android": "expo run:android",
     "ios": "expo run:ios",
     "prebuild": "expo prebuild",
@@ -34,7 +34,6 @@
     "expo-clipboard": "~8.0.8",
     "expo-constants": "~18.0.13",
     "expo-contacts": "~15.0.11",
-    "expo-dev-client": "~6.0.13",
     "expo-device": "~8.0.10",
     "expo-file-system": "~19.0.17",
     "expo-font": "~14.0.12",
