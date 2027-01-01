@@ -7,5 +7,6 @@ export {
   type Appearance,
   type Scheme,
 } from './ThemeProvider';
-export { FONTS, iconFace, italic, medium, mono, regular, semibold, type } from './type';
+export { FONTS } from './fonts';
+export { iconFace, italic, medium, mono, regular, semibold, type } from './type';
 export { duration, easeInOut, easeOut, radius, TURN_MS } from './tokens';
