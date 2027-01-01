@@ -38,6 +38,7 @@
       "./plugins/withMmkvSecureWipeFix",
       "./plugins/withEngineKotlin",
       "./plugins/withSlimVoice",
+      "./plugins/withCodeShrinking",
       "expo-router",
       [
         "expo-image-picker",
