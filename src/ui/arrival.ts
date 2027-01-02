@@ -2,12 +2,13 @@
 // animation is over. Give `onArrived` to the end of the animation, and `mark`
 // to a view in the window.
 //
-// Reanimated holds back what it draws from the moment React commits a change
-// until Android reports that change as shown. A change that alters nothing on
-// screen is never reported, and if one comes as the window opens, the animation
-// runs to its end without being drawn: the menu stayed just off the screen
-// until something else changed (smoke test 53246770025). Any React commit that
-// does change a view brings everything up to date, so this makes one.
+// Reanimated stops drawing when React commits a change, until Android reports
+// that change as shown, and that report can fail to come: then nothing moves
+// until React changes something again (react-native-reanimated issue 11340).
+// In smoke test 53246770025 the menu was open and stayed just off the screen,
+// which looks like this; what set it off there is not known, and it could not
+// be made to happen again. A React commit draws everything where it should be,
+// so this makes one.
 import { useCallback, useState } from 'react';
 
 export function useArrival(): { mark: string; onArrived: () => void } {
