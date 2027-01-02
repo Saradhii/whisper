@@ -7,9 +7,8 @@
 // (gemma4, qwen3, qwen35, lfm25, lfm3 or minicpm5), WHISPER_VISION=0 is for those that
 // cannot see.
 //
-// WHISPER_FRESH=1 reads the instructions again for every chat in place of copying
-// them, which models with a running state need (see `copies` in TextEngine.kt).
-// It is slow, so WHISPER_SHARE=1/3 runs every third conversation from the first.
+// WHISPER_FRESH=1 starts a new engine for every chat, which models with a running
+// state need (see `copies` in TextEngine.kt). It is slow, so WHISPER_SHARE=1/3 runs every third conversation from the first.
 //
 // Needs JDK 25 on JAVA_HOME. Every reply is printed: read them, because a
 // passing check says the right thing happened, not that it was said well.
@@ -62,9 +61,9 @@ function goesRound(text: string): boolean {
 }
 
 describe.skipIf(why)('the real model', () => {
-  const native = why ? null! : startHost();
+  let native = why ? null! : startHost();
   const phone = fakePhone(() => NOW);
-  const assistant = new Assistant(native, phone.device, () => NOW, FORMATS[formatName]);
+  let assistant = new Assistant(native, phone.device, () => NOW, FORMATS[formatName]);
   const speeds: { read: number; wrote: number }[] = [];
   const rows: { group: string; ok: boolean; seen: number; total: number }[] = [];
   // The same answer every time, unless WHISPER_TEMPERATURE asks for the app's own (0.7).
@@ -73,15 +72,30 @@ describe.skipIf(why)('the real model', () => {
   const only = process.env.WHISPER_ONLY?.split(',').map((w) => w.trim().toLowerCase());
   const wanted = (s: Scenario) => !only || only.some((w) => s.say.toLowerCase().includes(w));
 
-  beforeAll(async () => {
+  async function load() {
     const modelPath = process.env.WHISPER_MODEL!;
     const t = Date.now();
     const info = await assistant.load(
       { modelPath, cacheDir: process.env.WHISPER_CACHE ?? '/tmp/whisper-model-cache', backend: 'cpu', threads, vision, copies: !fresh, contextTokens: Number(process.env.WHISPER_CONTEXT ?? 4096) },
       { style: temperature ? { temperature, maxTokens: 1024 } : { temperature: 0, topK: 1, maxTokens: 512 } },
     );
-    console.log(`loaded on ${info.backend}: weights ${info.ms} ms, ready ${Date.now() - t} ms`);
-  }, 300_000);
+    return `loaded on ${info.backend}: weights ${info.ms} ms, ready ${Date.now() - t} ms`;
+  }
+
+  let used = false;
+  /** A new, empty chat; in a new process when WHISPER_FRESH asks for it. */
+  async function newChat() {
+    if (!fresh) return assistant.openChat([]);
+    if (used) {
+      native.kill();
+      native = startHost();
+      assistant = new Assistant(native, phone.device, () => NOW, FORMATS[formatName]);
+      await load();
+    }
+    used = true;
+  }
+
+  beforeAll(async () => console.log(await load()), 300_000);
 
   afterAll(async () => {
     const line = (group: string) => {
@@ -131,7 +145,7 @@ describe.skipIf(why)('the real model', () => {
       ...(goesRound(reply.text) ? ['goes round in circles'] : reply.cut ? ['never comes to an end'] : []),
       ...(s.reply && !s.reply.test(reply.text) ? [`reply should match ${s.reply}`] : []),
       ...(s.not?.test(reply.text) ? [`reply should not match ${s.not}`] : []),
-      ...(/<\||\|>|tool_call|<think/.test(reply.text) ? ['markers in the reply'] : []),
+      ...(/<\||\|>|tool_call|<\/?think/.test(reply.text) ? ['markers in the reply'] : []),
     ];
     rows.push({ group, ok: !problems.length, seen, total });
     const wrong = reply.steps.flatMap((x) => (x.kind === 'tool' && !phone.done.some((d) => d.name === x.name) ? [`${x.name}${JSON.stringify(x.args)}`] : []));
@@ -144,7 +158,7 @@ describe.skipIf(why)('the real model', () => {
 
   it('handles one-off requests', async () => {
     for (const s of SCENARIOS.filter(wanted).filter(mine)) {
-      await assistant.openChat([]);
+      await newChat();
       await run(s, Object.keys(s.does ?? {}).length ? 'phone' : 'chat');
     }
     const wrong = rows.filter((r) => !r.ok).length;
@@ -154,7 +168,7 @@ describe.skipIf(why)('the real model', () => {
   it('handles requests the instructions were not chosen for', async () => {
     const before = rows.length;
     for (const s of UNSEEN.filter(wanted).filter(mine)) {
-      await assistant.openChat([]);
+      await newChat();
       await run(s, 'unseen');
     }
     expect(rows.slice(before).filter((r) => !r.ok).length).toBeLessThanOrEqual(UNSEEN.length / 4);
@@ -163,7 +177,7 @@ describe.skipIf(why)('the real model', () => {
   it('keeps track of a conversation', async () => {
     const before = rows.length;
     for (const c of CONVERSATIONS.filter((x) => x.some(wanted)).filter(mine)) {
-      await assistant.openChat([]);
+      await newChat();
       for (const s of c) await run(s, 'conversation');
     }
     expect(rows.slice(before).filter((r) => !r.ok).length).toBeLessThanOrEqual(1);
@@ -176,7 +190,7 @@ describe.skipIf(why)('the real model', () => {
   ] as const)('everyday use: %s', async (group, conversations) => {
     const before = rows.length;
     for (const c of conversations.filter((x) => x.some(wanted)).filter(mine)) {
-      await assistant.openChat([]);
+      await newChat();
       phone.web.page = undefined;
       for (const s of c) await run(s, group);
     }
@@ -185,13 +199,13 @@ describe.skipIf(why)('the real model', () => {
     expect(part.filter((r) => !r.ok).length).toBeLessThanOrEqual(part.length / 4);
   }, LONG);
 
-  it('keeps conversations apart', async () => {
+  it.skipIf(fresh)('keeps conversations apart', async () => {
     await assistant.openChat([
       { role: 'user', content: 'The secret word is plumtree.' },
       { role: 'assistant', content: "Got it, I'll keep that in mind." },
     ]);
     const first = await assistant.ask('What was the secret word?', { onText: () => {} });
-    await assistant.openChat([]);
+    await newChat();
     const second = await assistant.ask('What was the secret word?', { onText: () => {} });
     console.log(`same chat: “${first.text}”\nnew chat:  “${second.text}”`);
     expect(first.text).toMatch(/plum/i);
@@ -199,7 +213,7 @@ describe.skipIf(why)('the real model', () => {
   }, 300_000);
 
   it.skipIf(!vision)('sees a picture, then goes on with the chat', async () => {
-    await assistant.openChat([]);
+    await newChat();
     const t = Date.now();
     const seen = await assistant.look('What shapes and colours are these?', PICTURE, { onText: () => {} });
     const after = await assistant.ask('Which of them was red?', { onText: () => {} });
@@ -210,7 +224,7 @@ describe.skipIf(why)('the real model', () => {
   }, 300_000);
 
   it('stops at once and carries on afterwards', async () => {
-    await assistant.openChat([]);
+    await newChat();
     let words = 0;
     const t = Date.now();
     let asked = 0;

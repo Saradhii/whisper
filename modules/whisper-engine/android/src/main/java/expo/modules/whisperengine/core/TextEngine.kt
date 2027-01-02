@@ -60,7 +60,9 @@ class TextEngine : AutoCloseable {
      * models that keep a running state (Qwen3.5, LFM): LiteRT-LM 0.21.0 does not
      * copy that state, so a chat would go on from the one before it
      * (github.com/google-ai-edge/LiteRT-LM/issues/3165). The instructions are
-     * then evaluated again for every chat.
+     * then evaluated again for every chat. That is not enough by itself: a second
+     * chat in the same engine still took things from the first now and then, or
+     * never started. Only a new engine for every chat is safe for these models.
      */
     val copies: Boolean = true,
   )

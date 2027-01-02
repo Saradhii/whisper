@@ -87,3 +87,17 @@ it('makes nothing of a broken call', () => {
   expect(chatml.parseFunctionTag('nonsense')).toEqual([]);
   expect(chatml.parsePythonCalls('')).toEqual([]);
 });
+
+describe('an answer given twice', () => {
+  it.each(SIZES)('is shown once, in pieces of %i', (size) => {
+    const r = read(chatml.lfm3, "It is set for 7:30.</think>It's set for 7:30.<|im_end|>", size);
+    expect(r.text).toBe('It is set for 7:30.');
+  });
+  it('still runs a call that comes after it', () => {
+    const r = read(chatml.lfm3, 'One moment.</think><tool_call>\n<function=get_battery>\n</function>\n</tool_call>', 3);
+    expect(r.calls).toEqual([{ name: 'get_battery', args: {} }]);
+  });
+  it('is shown when nothing was said before the marker', () => {
+    expect(read(chatml.lfm3, '</think>Hello!', 1).text).toBe('Hello!');
+  });
+});
