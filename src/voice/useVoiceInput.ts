@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { startRecording, stopRecording, stopRecordingDetailed, type RecordingResult } from './recorder';
 import * as Tts from './tts/TtsService';
-import { isModelDownloaded, loadWhisper, transcribe } from './SpeechService';
+import { finished, isModelDownloaded, loadWhisper, transcribe } from './SpeechService';
 
 export type VoiceState =
   | { status: 'idle' }
@@ -53,6 +53,7 @@ export function useVoiceInput(onText: (text: string) => void) {
       setState({ status: 'recording' });
     } catch (e) {
       activeRef.current = false;
+      finished(); // it may have been loaded above
       setState({ status: 'error', message: e instanceof Error ? e.message : String(e) });
     }
   }, []);
@@ -92,6 +93,8 @@ export function useVoiceInput(onText: (text: string) => void) {
       setState({ status: 'idle' });
     } catch (e) {
       setState({ status: 'error', message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      finished();
     }
   }, [onText]);
 
@@ -100,6 +103,7 @@ export function useVoiceInput(onText: (text: string) => void) {
     if (!activeRef.current) return;
     activeRef.current = false;
     stopRecording();
+    finished();
     setState({ status: 'idle' });
   }, []);
 

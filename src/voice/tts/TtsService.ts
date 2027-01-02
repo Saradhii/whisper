@@ -17,6 +17,7 @@ import { createTTS, saveAudioToFile, type TtsEngine } from 'react-native-sherpa-
 
 import { splitThinking } from '@/src/chat/thinking';
 
+import { whenIdle } from '../idle';
 import { takeSentences } from './sentences';
 
 let modelId: string | null = null;
@@ -32,6 +33,13 @@ let synthesizing: Promise<unknown> = Promise.resolve();
 // Bumped by every engine request; an unload that started before a newer
 // request must not destroy the engine that request is about to use.
 let wanted = 0;
+
+/** How long the voice stays loaded after a reply was read out. Live mode keeps it until it ends. */
+const IDLE_MS = 3 * 60_000;
+const idle = whenIdle('voice-release', IDLE_MS, () => {
+  if (!activeStream) void unload();
+});
+let speaking = 0; // replies being read out by speak(), up to the start of playback
 
 function synth(eng: TtsEngine, text: string, sid: number) {
   const p = eng.generateSpeech(text, { sid });
@@ -90,6 +98,7 @@ export async function ensureModel(onProgress?: (p: TtsDownloadProgress) => void)
 
 async function getEngine(): Promise<TtsEngine> {
   wanted++;
+  idle.busy();
   if (engine) return engine;
   if (engineLoading) return engineLoading;
   engineLoading = (async () => {
@@ -140,20 +149,28 @@ export async function speak(text: string, sid: number): Promise<number> {
   activeStream?.cancel(); // a one-shot supersedes any live stream
   activeStream = null;
   const mine = ++seq;
-  const eng = await getEngine();
-  if (mine !== seq) return 0; // superseded while the engine loaded
-  const audio = await synth(eng, clean, sid);
-  if (mine !== seq) return 0; // superseded while synthesizing
-  const wavPath = `${FileSystem.cacheDirectory}tts-${mine}.wav`;
-  await saveAudioToFile(audio, wavPath.replace('file://', ''));
-  await setAudioModeAsync({ playsInSilentMode: true, interruptionMode: 'doNotMix' }).catch(() => {});
-  if (mine !== seq) return 0;
-  stopPlayer(); // stop the previous utterance's audio, keep our seq ownership
-  player = createAudioPlayer(wavPath);
-  playerWavPath = wavPath;
-  player.play();
-  const rate = audio.sampleRate > 0 ? audio.sampleRate : 24000;
-  return audio.samples.length / rate;
+  let seconds = 0;
+  speaking++;
+  try {
+    const eng = await getEngine();
+    if (mine !== seq) return 0; // superseded while the engine loaded
+    const audio = await synth(eng, clean, sid);
+    if (mine !== seq) return 0; // superseded while synthesizing
+    const wavPath = `${FileSystem.cacheDirectory}tts-${mine}.wav`;
+    await saveAudioToFile(audio, wavPath.replace('file://', ''));
+    await setAudioModeAsync({ playsInSilentMode: true, interruptionMode: 'doNotMix' }).catch(() => {});
+    if (mine !== seq) return 0;
+    stopPlayer(); // stop the previous utterance's audio, keep our seq ownership
+    player = createAudioPlayer(wavPath);
+    playerWavPath = wavPath;
+    player.play();
+    const rate = audio.sampleRate > 0 ? audio.sampleRate : 24000;
+    seconds = audio.samples.length / rate;
+    return seconds;
+  } finally {
+    // Also when it was stopped half way; not while something newer uses the voice.
+    if (--speaking === 0 && !activeStream) idle.done(seconds * 1000);
+  }
 }
 
 // Play one wav to completion. Resolves on the real playback-finished event, or
@@ -330,8 +347,9 @@ export function stop(): void {
   stopPlayer();
 }
 
-/** Free the engine (e.g. under memory pressure). */
+/** Free the engine: at the end of live mode, or when it has not been used for a while. */
 export async function unload(): Promise<void> {
+  idle.busy();
   stop();
   const want = wanted;
   if (engineLoading) await engineLoading.catch(() => {});
