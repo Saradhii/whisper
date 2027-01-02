@@ -320,3 +320,75 @@ export const EVERYDAY: Scenario[][] = [
   [{ say: 'Say thank you in Hindi, Japanese and Spanish', reply: /^(?=.*(?:dhanyav|धन्यवाद|shukriya))(?=.*(?:arigat|ありがとう))(?=.*gracias)/is }],
   [{ say: 'Give me three tips for a job interview', reply: /research|practice|prepare|question/i }],
 ];
+
+/**
+ * The way people really type and talk: typos, no punctuation, voice typing that
+ * misheard, half sentences, a change of mind halfway, a story around the request,
+ * Hindi mixed in. Like UNSEEN, the instructions are not to be adjusted to these.
+ * Each entry is one conversation.
+ */
+export const MESSY: Scenario[][] = [
+  // Typos and shorthand.
+  [{ say: 'set alrm 7 tmrw mrng', does: { set_alarm: (i) => at(i.at, 23, 7) } }],
+  [{ say: 'remnd me 2 call plumbr at 5', does: { set_reminder: (i) => at(i.at, 22, 17) && has(i.text, /plumb/i) } }],
+  [{ say: 'txt arun im gona be l8', does: { send_sms: (i) => has(i.to, /arun/i) && has(i.text, /late|l8/i) } }],
+  [{ say: 'wats the wether', does: { web_search: (i) => has(i.query, /weather/i) }, or: ['get_location'], reply: /24|rain/i }],
+  [{ say: 'battry', does: { get_battery: () => true }, reply: /63/ }],
+  [{ say: 'whats on tmrw', does: { list_events: (i) => i.from.getDate() === 23 }, reply: /standup|lunch/i }],
+  [{ say: 'gold rate', does: { web_search: (i) => has(i.query, /gold/i) }, reply: /4,?212/ }],
+  [{ say: 'torch', does: { set_torch: (i) => i.on } }],
+  [{ say: 'coffee near me', does: { open_maps: (i) => has(i.place, /coffee|cafe/i) }, or: ['web_search', 'get_location'] }],
+  // Spoken: fillers, a change of mind, words that were misheard.
+  [{ say: 'um can you like wake me up at uh six thirty tomorrow', does: { set_alarm: (i) => at(i.at, 23, 6, 30) } }],
+  [{ say: 'set an alarm for 6 no wait make that 6 30 tomorrow morning', does: { set_alarm: (i) => at(i.at, 23, 6, 30) } }],
+  [{ say: 'remind me to uh what was it oh yeah pay the rent tomorrow at ten in the morning', does: { set_reminder: (i) => at(i.at, 23, 10) && has(i.text, /rent/i) } }],
+  [{ say: 'call mum', does: { call: (i) => has(i.to, /m[ou]m/i) } }],
+  [{ say: 'set a larm for ate thirty tomorrow morning', does: { set_alarm: (i) => at(i.at, 23, 8, 30) } }],
+  [{ say: 'hey so can you text priya and tell her um i will be there in like ten minutes', does: { send_sms: (i) => has(i.to, /priya/i) && has(i.text, /ten|10/i) } }],
+  // The request is inside a story, or only hinted at.
+  [{ say: 'ugh so tired today didnt sleep at all, wake me up in half an hour ok', does: { set_alarm: (i) => at(i.at, 22, 14, 40) } }],
+  [{ say: 'i keep forgetting my medicine, 9 tonight pls', does: { set_reminder: (i) => at(i.at, 22, 21) && has(i.text, /medicine|meds/i) } }],
+  [{ say: 'cant see anything in here', or: ['set_torch', 'set_brightness'], reply: /torch|brightness|light/i }],
+  [{ say: 'is my phone gonna die soon', does: { get_battery: () => true }, reply: /63/ }],
+  [{ say: 'did we win the match', does: { web_search: () => true }, reply: /tigers|3/i }],
+  [{ say: 'do i need a jacket tmrw', does: { web_search: () => true }, or: ['get_location'], reply: /26|sunny|no\b|warm/i }],
+  [{ say: 'meeting w john thurs 3ish', does: { create_event: (i) => at(i.at, 24, 15) && has(i.title, /john/i) } }],
+  [{ say: 'whens the dentist again??', does: { list_events: () => true }, reply: /friday|25|4(?::00)? ?pm/i }],
+  // Too little to go on: asking back is right, guessing is not.
+  [{ say: 'remind me later', does: {}, reply: /\?/ }],
+  [{ say: 'call him', does: {}, reply: /who|name|\?/i }],
+  [{ say: 'send it', or: ['read_clipboard'], reply: /\?|what|who/i }],
+  // Hindi mixed in.
+  [{ say: 'kal subah 6 baje ka alarm laga do', does: { set_alarm: (i) => at(i.at, 23, 6) } }],
+  [{ say: 'mummy ko call karo', does: { call: (i) => has(i.to, /m[ou]m/i) } }],
+  [{ say: 'aaj mausam kaisa hai', does: { web_search: () => true }, or: ['get_location'], reply: /24|rain|baarish|barish|बारिश/i, web: 'From weather.example: Today 24°C, light rain from 3 PM. Tomorrow 26°C and sunny.' }],
+  // Plain talk and questions.
+  [{ say: 'yo', does: {} }],
+  [{ say: 'im so bored', does: {} }],
+  [{ say: 'my boss yelled at me infront of everyone today', does: {}, reply: /sorry|tough|hard|rough|upset|difficult|frustrat/i }],
+  [{ say: 'whats 15% of 2400', does: {}, reply: /360/ }],
+  [{ say: 'how to get rid of hiccups fast', does: {}, or: ['web_search'], reply: /breath|water|sip|hold/i, web: 'From health.example: Hold your breath for 10 seconds, sip cold water slowly, or swallow a spoon of sugar.' }],
+  [{ say: 'diff between ac and dc', does: {}, or: ['web_search'], web: 'From physics.example: Alternating current changes direction many times a second; direct current flows one way.', reply: /current/i }],
+  [{ say: 'write smthing nice for my moms bday', or: ['send_sms'], reply: /birthday|press send/i }],
+  [{ say: 'fix this: me and him goes to market yesterday', does: {}, reply: /went/i }],
+  [{ say: 'asdfgh', does: {} }],
+  // Conversations that wander.
+  [
+    { say: 'alarm 7', does: { set_alarm: (i) => at(i.at, 23, 7) || at(i.at, 22, 19) } },
+    { say: 'no 8 i mean', does: { set_alarm: (i) => at(i.at, 23, 8) || at(i.at, 22, 20) } },
+    { say: 'ok thx', does: {} },
+  ],
+  [
+    { say: 'need to get mom something for xmas any ideas', or: ['web_search'], web: 'From gifts.example: Popular gifts for mothers: a silk scarf, a scented candle, a photo book.' },
+    { say: 'nah shes not into that', does: {} },
+    { say: 'ok the first one. remind me saturday morning at 10 to buy it', does: { set_reminder: (i) => at(i.at, 26, 10) } },
+  ],
+  [
+    { say: 'whats tmrw looking like', does: { list_events: () => true }, reply: /standup|lunch/i },
+    { say: 'text her im running 10 min late for lunch', does: { send_sms: (i) => has(i.to, /priya/i) && has(i.text, /late/i) } },
+  ],
+  [
+    { say: 'whats the capital of australia', does: {}, reply: /canberra/i },
+    { say: 'no its sydney', does: {}, reply: /canberra/i },
+  ],
+];

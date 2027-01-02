@@ -22,7 +22,7 @@ import { format as gemma4, type PromptFormat } from '../format';
 import type { ToolName } from '../tools';
 import { fakePhone } from './fakePhone';
 import { missing, startHost } from './host';
-import { CONVERSATIONS, EVERYDAY, LOOKUPS, NOW, SCENARIOS, UNSEEN, type Scenario } from './scenarios';
+import { CONVERSATIONS, EVERYDAY, LOOKUPS, MESSY, NOW, SCENARIOS, UNSEEN, type Scenario } from './scenarios';
 
 const PICTURE = path.join(__dirname, 'shapes.jpg');
 
@@ -187,6 +187,7 @@ describe.skipIf(why)('the real model', () => {
   it.each([
     ['lookup', LOOKUPS],
     ['everyday', EVERYDAY],
+    ['messy', MESSY],
   ] as const)('everyday use: %s', async (group, conversations) => {
     const before = rows.length;
     for (const c of conversations.filter((x) => x.some(wanted)).filter(mine)) {
