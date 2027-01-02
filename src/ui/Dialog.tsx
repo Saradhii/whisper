@@ -11,6 +11,7 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 
 import { duration, easeOut, radius, Touchable, type, useTheme, useThemedStyles, type Colors } from '@/src/theme';
 
+import { useArrival } from './arrival';
 import { Button } from './Button';
 import { Rule } from './Card';
 import { Icon, type IconName } from './Icon';
@@ -72,10 +73,17 @@ function Sheet({ question, open, onGone }: { question: Question; open: boolean; 
   const styles = useThemedStyles(createStyles);
   const insets = useSafeAreaInsets();
   const shown = useSharedValue(0);
+  const { mark, onArrived } = useArrival();
 
   useEffect(() => {
-    if (open) shown.set(withTiming(1, { duration: duration.base, easing: easeOut }));
-    else {
+    if (open) {
+      shown.set(
+        withTiming(1, { duration: duration.base, easing: easeOut }, (finished) => {
+          'worklet';
+          if (finished) runOnJS(onArrived)();
+        }),
+      );
+    } else {
       shown.set(
         withTiming(0, { duration: duration.quick }, (finished) => {
           'worklet';
@@ -85,7 +93,7 @@ function Sheet({ question, open, onGone }: { question: Question; open: boolean; 
     }
     // onGone only clears the host's state: which one is called does not matter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, shown]);
+  }, [open, shown, onArrived]);
 
   const scrim = useAnimatedStyle(() => ({ opacity: shown.get() }));
   const card = useAnimatedStyle(() => ({ opacity: shown.get(), transform: [{ translateY: 40 * (1 - shown.get()) }] }));
@@ -101,7 +109,7 @@ function Sheet({ question, open, onGone }: { question: Question; open: boolean; 
   const cancel = question.cancel === undefined ? 'Cancel' : question.cancel;
 
   return (
-    <View style={styles.root} accessibilityViewIsModal>
+    <View nativeID={mark} style={styles.root} accessibilityViewIsModal>
       <Animated.View style={[styles.scrim, scrim]}>
         <Touchable
           feedback="none"
