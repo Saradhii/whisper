@@ -7,6 +7,7 @@ import { Buffer } from 'buffer';
 import * as FileSystem from 'expo-file-system/legacy';
 import { initWhisper, type WhisperContext } from 'whisper.rn';
 
+import { giveBack } from './giveBack';
 import { whenIdle } from './idle';
 import { normalizePeak } from './pcm';
 import { cleanTranscript } from './transcript';
@@ -142,5 +143,6 @@ export async function unloadWhisper(): Promise<void> {
     context = null;
     loading = null;
     await ctx.release();
+    await giveBack();
   }
 }

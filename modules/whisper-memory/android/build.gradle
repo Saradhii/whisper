@@ -1,0 +1,43 @@
+apply plugin: 'com.android.library'
+
+group = 'expo.modules.whispermemory'
+version = '1.0.0'
+
+def expoModulesCorePlugin = new File(project(":expo-modules-core").projectDir.absolutePath, "ExpoModulesCorePlugin.gradle")
+apply from: expoModulesCorePlugin
+applyKotlinExpoModulesCorePlugin()
+useCoreDependencies()
+
+def architectures = (rootProject.findProperty("reactNativeArchitectures") ?: "arm64-v8a").split(",")
+
+android {
+  namespace "expo.modules.whispermemory"
+  ndkVersion safeExtGet("ndkVersion", "27.1.12297006")
+
+  defaultConfig {
+    minSdkVersion safeExtGet("minSdkVersion", 24)
+    compileSdkVersion safeExtGet("compileSdkVersion", 36)
+    targetSdkVersion safeExtGet("targetSdkVersion", 36)
+
+    externalNativeBuild {
+      cmake {
+        arguments "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
+        abiFilters(*architectures)
+      }
+    }
+  }
+
+  externalNativeBuild {
+    cmake {
+      path "src/main/c/CMakeLists.txt"
+    }
+  }
+
+  lintOptions {
+    abortOnError false
+  }
+}
+
+dependencies {
+  implementation project(":expo-modules-core")
+}

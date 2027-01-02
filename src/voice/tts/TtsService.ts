@@ -17,6 +17,7 @@ import { createTTS, saveAudioToFile, type TtsEngine } from 'react-native-sherpa-
 
 import { splitThinking } from '@/src/chat/thinking';
 
+import { giveBack } from '../giveBack';
 import { whenIdle } from '../idle';
 import { takeSentences } from './sentences';
 
@@ -358,5 +359,7 @@ export async function unload(): Promise<void> {
   const e = engine;
   engine = null;
   engineLoading = null;
-  if (e) await e.destroy().catch(() => {});
+  if (!e) return;
+  await e.destroy().catch(() => {});
+  await giveBack();
 }
