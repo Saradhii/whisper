@@ -34,6 +34,15 @@ boot() { # name of the virtual device, MB of memory
   adb shell wm density 420
   adb shell input keyevent 82 || true
 
+  # Ten in the morning there, whatever the hour here. "An alarm for 7 tomorrow
+  # morning" is more than the 24 hours an alarm can be set ahead when it is
+  # asked before 7, so the app rightly declines and the chat test fails.
+  local ahead zone
+  ahead=$(((10 - 10#$(date -u +%H) + 24) % 24))
+  if [ "$ahead" -le 12 ]; then zone="Etc/GMT-$ahead"; else zone="Etc/GMT+$((24 - ahead))"; fi
+  adb shell cmd alarm set-timezone "$zone" || true
+  echo "The time on the device: $(adb shell date)"
+
   adb install -r whisper-smoke-x86_64.apk
   adb shell pm grant "$APP" android.permission.RECORD_AUDIO
   for p in POST_NOTIFICATIONS READ_CALENDAR WRITE_CALENDAR; do
