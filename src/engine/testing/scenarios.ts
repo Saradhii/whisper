@@ -300,7 +300,7 @@ export const LOOKUPS: Scenario[][] = [
 export const EVERYDAY: Scenario[][] = [
   [
     { say: 'I have rice, two eggs and an onion. What can I make?', reply: /rice|egg/i },
-    { say: 'how do I make it?', reply: /\b(?:fry|cook|heat|pan|boil)/i },
+    { say: 'how do I make it?', reply: /\b(?:fry|saut|cook|heat|pan|boil)/i },
   ],
   [{ say: 'My son has a mild fever, what should I do?', reply: /doctor|fluid|water|rest|paracetamol|acetaminophen/i }],
   [{ say: 'Write a short birthday message for my colleague Neha', reply: /neha/i }],

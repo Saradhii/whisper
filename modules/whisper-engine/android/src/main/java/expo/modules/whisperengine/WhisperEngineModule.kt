@@ -19,6 +19,7 @@ class LoadRecord : Record {
   @Field val contextTokens: Int = 4096
   @Field val drafter: Boolean = false
   @Field val vision: Boolean = false
+  @Field val copies: Boolean = true
 }
 
 class StyleRecord : Record {
@@ -58,6 +59,7 @@ class WhisperEngineModule : Module() {
             contextTokens = o.contextTokens,
             drafter = o.drafter,
             vision = o.vision,
+            copies = o.copies,
           ),
         )
         mapOf("backend" to i.backend, "ms" to i.ms.toDouble(), "gpuError" to i.gpuError)

@@ -59,6 +59,7 @@ private fun options(q: JsonObject): TextEngine.LoadOptions {
     contextTokens = q["contextTokens"]?.asInt ?: d.contextTokens,
     drafter = q["drafter"]?.asBoolean ?: d.drafter,
     vision = q["vision"]?.asBoolean ?: d.vision,
+    copies = q["copies"]?.asBoolean ?: d.copies,
   )
 }
 
