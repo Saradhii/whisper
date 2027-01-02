@@ -29,6 +29,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import * as ChatStore from '@/src/chat/store';
 import { duration, easeOut, medium, radius, semibold, Touchable, type, useTheme, useThemedStyles, type Colors } from '@/src/theme';
+import { useArrival } from '@/src/ui/arrival';
 import { Button } from '@/src/ui/Button';
 import { ask } from '@/src/ui/Dialog';
 import { Flower } from '@/src/ui/Flower';
@@ -74,6 +75,7 @@ export default function DrawerMenu({
   const progress = useSharedValue(0); // 0 = closed, 1 = fully open
   const drag = useSharedValue(0); // live finger offset in px, <= 0
   const reduceMotion = useRef(false);
+  const { mark, onArrived } = useArrival();
 
   useEffect(() => {
     let cancelled = false;
@@ -92,10 +94,14 @@ export default function DrawerMenu({
   useEffect(() => {
     if (!mounted) return;
     if (open) {
-      progress.value = withTiming(1, {
-        duration: reduceMotion.current ? 0 : duration.base,
-        easing: easeOut,
-      });
+      progress.value = withTiming(
+        1,
+        { duration: reduceMotion.current ? 0 : duration.base, easing: easeOut },
+        (finished) => {
+          'worklet';
+          if (finished) runOnJS(onArrived)();
+        },
+      );
     } else {
       progress.value = withTiming(
         0,
@@ -106,7 +112,7 @@ export default function DrawerMenu({
         },
       );
     }
-  }, [open, mounted, progress]);
+  }, [open, mounted, progress, onArrived]);
 
   // useMemo, not useRef: the handlers are read during render, and this also
   // keeps them off stale props (panelWidth changes on rotation).
@@ -211,7 +217,7 @@ export default function DrawerMenu({
           style={[styles.panel, { width: panelWidth, paddingTop: insets.top + 8 }, panelStyle]}>
           {/* The responder lives on a plain View: touch-handler props are not
               reliably forwarded through Reanimated's animated wrapper. */}
-          <View style={styles.fill} {...pan.panHandlers}>
+          <View nativeID={mark} style={styles.fill} {...pan.panHandlers}>
             <View style={styles.brand}>
               <Flower size={24} />
               <Text style={styles.name}>Whisper</Text>
