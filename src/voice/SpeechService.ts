@@ -1,12 +1,13 @@
 // On-device speech-to-text via whisper.rn (whisper.cpp — same ggml stack as
 // the chat engine). The whisper model is downloaded once (like the LLMs), cached, and
 // loaded lazily on first use. Transcription is batch: record a 16 kHz mono WAV,
-// hand the path to whisper. Only one whisper context is held; it's released
-// under memory pressure via unload().
+// hand the path to whisper. Only one whisper context is held; it is released at
+// the end of live mode, and a while after the last dictation in the chat.
 import { Buffer } from 'buffer';
 import * as FileSystem from 'expo-file-system/legacy';
 import { initWhisper, type WhisperContext } from 'whisper.rn';
 
+import { whenIdle } from './idle';
 import { normalizePeak } from './pcm';
 import { cleanTranscript } from './transcript';
 
@@ -54,6 +55,15 @@ let transcribing: Promise<unknown> = Promise.resolve();
 // request must not free the context that request is about to use.
 let wanted = 0;
 
+/** How long the recogniser stays loaded after something was dictated. */
+const IDLE_MS = 3 * 60_000;
+const idle = whenIdle('recogniser-release', IDLE_MS, () => void unloadWhisper());
+
+/** Dictation is over for now. Live mode does not say this: it frees the recogniser when it ends. */
+export function finished(): void {
+  idle.done();
+}
+
 export async function isModelDownloaded(): Promise<boolean> {
   return (await FileSystem.getInfoAsync(WHISPER_PATH)).exists;
 }
@@ -61,6 +71,7 @@ export async function isModelDownloaded(): Promise<boolean> {
 /** Ensure the whisper model is downloaded and a context is loaded. */
 export function loadWhisper(onProgress?: (p: STTProgress) => void): Promise<WhisperContext> {
   wanted++;
+  idle.busy();
   if (context) return Promise.resolve(context);
   if (loading) return loading;
 
@@ -118,8 +129,9 @@ export async function transcribe(pcm: Int16Array, language = 'en'): Promise<stri
   return typeof result === 'string' ? cleanTranscript(result) : '';
 }
 
-/** Free the whisper context (e.g. under memory pressure while an LLM loads). */
+/** Free the whisper context. */
 export async function unloadWhisper(): Promise<void> {
+  idle.busy();
   const want = wanted;
   // Never free the context under a load or a transcription still running.
   if (loading) await loading.catch(() => {});
