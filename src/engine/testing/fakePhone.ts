@@ -12,7 +12,9 @@ const person = (who: string) =>
 
 export type Done = { name: ToolName; input: unknown };
 
-export function fakePhone(clock: () => Date): { device: Device; done: Done[] } {
+/** `web.page`, when set, is what the next searches bring back. */
+export function fakePhone(clock: () => Date): { device: Device; done: Done[]; web: { page?: string } } {
+  const web: { page?: string } = {};
   const done: Done[] = [];
   const now = clock();
   const day = (n: number, h: number, m = 0) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + n, h, m);
@@ -47,13 +49,13 @@ export function fakePhone(clock: () => Date): { device: Device; done: Done[] } {
     open_maps: async (i) => act(said.maps(i.place)),
     open_url: async (i) => act(said.opened(i.url)),
     web_search: async (i) => ({
-      result: /gold/i.test(i.query)
+      result: web.page ?? (/gold/i.test(i.query)
         ? 'From goldprice.example: Gold is trading at $4,212 per ounce today, up 0.4%.'
         : /weather|rain|umbrella/i.test(i.query)
           ? 'From weather.example: Today 24°C, light rain from 3 PM. Tomorrow 26°C and sunny.'
           : /match|score|cricket|football|game/i.test(i.query)
             ? 'From scores.example: Final score tonight: Tigers 3, Lions 1.'
-            : `From news.example: Top result for "${i.query}": the city library opens at 9 AM and closes at 6 PM.`,
+            : `From news.example: Top result for "${i.query}": the city library opens at 9 AM and closes at 6 PM.`),
     }),
     read_page: async (i) => ({ result: `From ${i.url}: Example Domain. This domain is for use in examples.` }),
     get_battery: async () => act(said.battery(63, false)),
@@ -71,5 +73,5 @@ export function fakePhone(clock: () => Date): { device: Device; done: Done[] } {
       return real(input);
     };
   }
-  return { device, done };
+  return { device, done, web };
 }

@@ -2,7 +2,7 @@
 // (modules/whisper-engine/host), spoken to over stdin and stdout. Lets the
 // tests run the shipping TypeScript against the shipping model without a phone.
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -23,7 +23,10 @@ export function missing(): string | null {
 
 type Pending = { resolve: (v: never) => void; reject: (e: Error) => void; onText?: (s: string) => void };
 
-export function startHost(): NativeEngine & { kill(): void } {
+/** Memory of the host in MB: at most so far, and now without the model file's own pages. Linux only. */
+export type Memory = { peak: number; own: number };
+
+export function startHost(): NativeEngine & { kill(): void; memory(): Memory | null } {
   const child: ChildProcess = spawn(HOST, { stdio: ['pipe', 'pipe', 'ignore'], env: process.env });
   const pending = new Map<number, Pending>();
   let seq = 0;
@@ -56,5 +59,12 @@ export function startHost(): NativeEngine & { kill(): void } {
     stop: () => void child.stdin!.write(JSON.stringify({ id: 0, op: 'stop' }) + '\n'),
     unload: () => call('unload'),
     kill: () => void child.kill(),
+    memory: () => {
+      const file = `/proc/${child.pid}/status`;
+      if (!existsSync(file)) return null;
+      const status = readFileSync(file, 'utf8');
+      const mb = (key: string) => Math.round(Number(new RegExp(`${key}:\\s+(\\d+)`).exec(status)?.[1] ?? 0) / 1024);
+      return { peak: mb('VmHWM'), own: mb('RssAnon') };
+    },
   };
 }
