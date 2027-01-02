@@ -55,6 +55,14 @@ class TextEngine : AutoCloseable {
     /** The model file carries a small draft model that speeds up replies. */
     val drafter: Boolean = false,
     val vision: Boolean = false,
+    /**
+     * Start a chat by copying the evaluated instructions. Has to be false for
+     * models that keep a running state (Qwen3.5, LFM): LiteRT-LM 0.21.0 does not
+     * copy that state, so a chat would go on from the one before it
+     * (github.com/google-ai-edge/LiteRT-LM/issues/3165). The instructions are
+     * then evaluated again for every chat.
+     */
+    val copies: Boolean = true,
   )
 
   /** How replies are written. */
@@ -86,6 +94,7 @@ class TextEngine : AutoCloseable {
   private var style = Style()
   private var base: Session? = null
   private var baseTokens = 0
+  private var preface = ""
   private var position = 0
 
   // `live` is read by stop() from another thread.
@@ -165,25 +174,37 @@ class TextEngine : AutoCloseable {
 
   /** Evaluate the text every chat starts with, and set how replies are written. Drops the open chat. */
   fun setPreface(text: String, style: Style): Stats {
-    val e = checkNotNull(engine) { "No model is loaded." }
     closeLive()
     base?.close()
     base = null
-    val s = e.createSession(
+    preface = ""
+    this.style = style
+    val t = System.nanoTime()
+    val s = begin(text)
+    preface = text
+    base = s
+    baseTokens = lastInput(s)
+    gpuMark?.delete()
+    gpuMark = null
+    return Stats(baseTokens, baseTokens, since(t), -1, 0, since(t), false)
+  }
+
+  /** A new session that has read [text]. */
+  private fun begin(text: String): Session {
+    val s = checkNotNull(engine) { "No model is loaded." }.createSession(
       SessionConfig(
         samplerConfig = style.sampler,
         maxOutputTokens = style.maxTokens,
         applyPromptTemplate = false,
       ),
     )
-    val t = System.nanoTime()
-    s.runPrefill(listOf(InputData.Text(text)))
-    this.style = style
-    base = s
-    baseTokens = lastInput(s)
-    gpuMark?.delete()
-    gpuMark = null
-    return Stats(baseTokens, baseTokens, since(t), -1, 0, since(t), false)
+    try {
+      s.runPrefill(listOf(InputData.Text(text)))
+    } catch (e: Throwable) {
+      s.close()
+      throw e
+    }
+    return s
   }
 
   /**
@@ -196,9 +217,14 @@ class TextEngine : AutoCloseable {
    */
   fun open(text: String): Stats {
     require(text.isNotEmpty()) { "open() needs the text that starts the first turn." }
-    val b = checkNotNull(base) { "No preface has been set." }
     closeLive()
-    val s = b.clone()
+    val s = if (checkNotNull(options).copies) {
+      checkNotNull(base) { "No preface has been set." }.clone()
+    } else {
+      // The first chat takes the session setPreface() made; later ones need their own.
+      check(preface.isNotEmpty()) { "No preface has been set." }
+      base.also { base = null } ?: begin(preface)
+    }
     synchronized(lock) { live = s; stopRequested = false }
     position = baseTokens
     return append(text)
@@ -326,6 +352,7 @@ class TextEngine : AutoCloseable {
     closeLive()
     base?.close()
     base = null
+    preface = ""
     baseTokens = 0
     engine?.let { if (it.isInitialized()) it.close() }
     engine = null

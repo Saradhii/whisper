@@ -11,6 +11,8 @@ export type LoadOptions = {
   /** The file carries a draft model that speeds up replies. */
   drafter?: boolean;
   vision?: boolean;
+  /** False for models with a running state (Qwen3.5, LFM). See TextEngine.kt. */
+  copies?: boolean;
 };
 
 /** How replies are written. */

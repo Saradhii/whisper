@@ -93,6 +93,15 @@ writes (`qwen3`, `qwen35`, `lfm25`, `lfm3`, `minicpm5`), `WHISPER_VISION=0` is f
 that cannot see, and `WHISPER_THREADS` and `WHISPER_CONTEXT` do what they say. The
 end of the output has the speed and the memory it took.
 
+Qwen3.5 and the LFM models also need `WHISPER_FRESH=1`. They keep a running state
+that LiteRT-LM 0.21.0 does not copy with a session
+([issue 3165](https://github.com/google-ai-edge/LiteRT-LM/issues/3165)), and every
+chat here starts as a copy of the evaluated instructions. Without it a new chat
+can go on from the one before, and the results mean nothing. With it
+(`copies: false` when loading) the instructions are read again for every chat,
+which is slow: `WHISPER_SHARE=1/4` runs every fourth conversation, `2/4` the next
+ones, and so on.
+
 Every pull request also installs the app on an emulator and uses it
 (`.github/smoke`): downloads the model, chats, sets an alarm, relaunches. The
 screenshots are in the `smoke-results` artifact.
