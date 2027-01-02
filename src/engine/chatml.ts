@@ -72,7 +72,7 @@ function chatml(x: Family): PromptFormat {
     results: back,
     settled: (rs, said) => `${back(rs)}${plain(said)}${END}\n${user}`,
     told: (question, said) => `${plain(question).trim()}${END}\n${reply}${plain(said).trim()}${END}\n${user}`,
-    reply: { ...x.calls, thought: { open: '<think>', close: '</think>' }, ends: [END, '<|endoftext|>'] },
+    reply: { ...x.calls, thought: { open: '<think>', close: '</think>' }, again: '</think>', ends: [END, '<|endoftext|>'] },
   };
 }
 

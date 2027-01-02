@@ -123,6 +123,8 @@ export type Span = { open: string; close: string };
 export type ReplyShape = {
   call: Span;
   thought: Span;
+  /** A model that says its answer, this, and its answer again. What follows it is not shown. */
+  again?: string;
   /** Everything that can end a turn; never shown. */
   ends: readonly string[];
   /** Finds the name in a call that is still being written. */
@@ -180,6 +182,7 @@ export class ReplyReader {
   private buf = '';
   private inside: Span | null = null;
   private announced = false;
+  private saidIt = false;
   private readonly spans: Span[];
   private readonly longest: number;
 
@@ -189,7 +192,7 @@ export class ReplyReader {
     private readonly onCall: (name: string) => void = () => {},
     private readonly shape: ReplyShape = format.reply,
   ) {
-    this.spans = [shape.call, shape.thought, ...shape.ends.map((open) => ({ open, close: '' }))];
+    this.spans = [shape.call, shape.thought, ...[...shape.ends, ...(shape.again ? [shape.again] : [])].map((open) => ({ open, close: '' }))];
     this.longest = Math.max(...this.spans.map((m) => m.open.length)) - 1;
   }
 
@@ -242,6 +245,7 @@ export class ReplyReader {
         this.show(this.buf.slice(0, at));
         this.buf = this.buf.slice(at + found.open.length);
         if (found.close) this.inside = found;
+        else if (found.open === this.shape.again && this.text.trim()) this.saidIt = true;
         continue;
       }
 
@@ -262,6 +266,7 @@ export class ReplyReader {
   }
 
   private show(s: string): void {
+    if (this.saidIt) return;
     // Models like to start with a blank line, and leave one before a call.
     const out = this.text ? s : s.trimStart();
     if (!out) return;
