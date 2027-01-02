@@ -3,6 +3,14 @@
 //   cd modules/whisper-engine/host && gradle installDist
 //   WHISPER_MODEL=/path/to/gemma-4-E2B-it.litertlm npm run test:model
 //
+// Other models can be measured the same way: WHISPER_FORMAT says how they write
+// (gemma4, qwen3, qwen35, lfm25, lfm3 or minicpm5), WHISPER_VISION=0 is for those that
+// cannot see.
+//
+// WHISPER_FRESH=1 reads the instructions again for every chat in place of copying
+// them, which models with a running state need (see `copies` in TextEngine.kt).
+// It is slow, so WHISPER_SHARE=1/3 runs every third conversation from the first.
+//
 // Needs JDK 25 on JAVA_HOME. Every reply is printed: read them, because a
 // passing check says the right thing happened, not that it was said well.
 import path from 'node:path';
@@ -10,22 +18,54 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { Assistant } from '../assistant';
+import * as chatml from '../chatml';
+import { format as gemma4, type PromptFormat } from '../format';
 import type { ToolName } from '../tools';
 import { fakePhone } from './fakePhone';
 import { missing, startHost } from './host';
-import { CONVERSATIONS, NOW, SCENARIOS, UNSEEN, type Scenario } from './scenarios';
+import { CONVERSATIONS, EVERYDAY, LOOKUPS, NOW, SCENARIOS, UNSEEN, type Scenario } from './scenarios';
 
 const PICTURE = path.join(__dirname, 'shapes.jpg');
+
+const FORMATS: Record<string, PromptFormat> = {
+  gemma4,
+  qwen3: chatml.qwen3,
+  qwen35: chatml.qwen35,
+  lfm25: chatml.lfm25,
+  lfm3: chatml.lfm3,
+  minicpm5: chatml.minicpm5,
+};
+const formatName = process.env.WHISPER_FORMAT ?? 'gemma4';
+if (!FORMATS[formatName]) throw new Error(`WHISPER_FORMAT must be one of ${Object.keys(FORMATS).join(', ')}`);
+const vision = process.env.WHISPER_VISION !== '0';
+const threads = Number(process.env.WHISPER_THREADS ?? 4);
+
+const fresh = process.env.WHISPER_FRESH === '1';
+const [share, shares] = (process.env.WHISPER_SHARE ?? '1/1').split('/').map(Number) as [number, number];
+const mine = (_: unknown, i: number) => i % shares === share - 1;
+const LONG = fresh ? 3_600_000 : 900_000;
 
 const why = missing();
 if (why) console.log(`Skipping the real model: ${why}`);
 
 const median = (v: number[]) => [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)] ?? 0;
 
+/** Small models get stuck and say the same thing until they run out of room. */
+function goesRound(text: string): boolean {
+  const seen = new Map<string, number>();
+  for (const part of text.split(/[.!?\n]+/).map((x) => x.trim().toLowerCase())) {
+    if (part.length < 12) continue;
+    seen.set(part, (seen.get(part) ?? 0) + 1);
+    if (seen.get(part)! >= 3) return true;
+  }
+  return false;
+}
+
 describe.skipIf(why)('the real model', () => {
   const native = why ? null! : startHost();
   const phone = fakePhone(() => NOW);
-  const assistant = new Assistant(native, phone.device, () => NOW);
+  const assistant = new Assistant(native, phone.device, () => NOW, FORMATS[formatName]);
+  const speeds: { read: number; wrote: number }[] = [];
   const rows: { group: string; ok: boolean; seen: number; total: number }[] = [];
   // The same answer every time, unless WHISPER_TEMPERATURE asks for the app's own (0.7).
   const temperature = Number(process.env.WHISPER_TEMPERATURE ?? 0);
@@ -37,7 +77,7 @@ describe.skipIf(why)('the real model', () => {
     const modelPath = process.env.WHISPER_MODEL!;
     const t = Date.now();
     const info = await assistant.load(
-      { modelPath, cacheDir: process.env.WHISPER_CACHE ?? '/tmp/whisper-model-cache', backend: 'cpu', vision: true, contextTokens: Number(process.env.WHISPER_CONTEXT ?? 4096) },
+      { modelPath, cacheDir: process.env.WHISPER_CACHE ?? '/tmp/whisper-model-cache', backend: 'cpu', threads, vision, copies: !fresh, contextTokens: Number(process.env.WHISPER_CONTEXT ?? 4096) },
       { style: temperature ? { temperature, maxTokens: 1024 } : { temperature: 0, topK: 1, maxTokens: 512 } },
     );
     console.log(`loaded on ${info.backend}: weights ${info.ms} ms, ready ${Date.now() - t} ms`);
@@ -50,12 +90,17 @@ describe.skipIf(why)('the real model', () => {
       return `${group.padEnd(12)} ${right}/${r.length} right · first response ${median(r.map((x) => x.seen))} ms · done ${median(r.map((x) => x.total))} ms (medians)`;
     };
     console.log(['', ...[...new Set(rows.map((r) => r.group))].map(line)].join('\n'));
+    const rate = (key: 'read' | 'wrote') => median(speeds.map((x) => x[key])).toFixed(0);
+    console.log(`reads ${rate('read')} and writes ${rate('wrote')} tokens a second (medians)`);
+    const memory = native.memory();
+    if (memory) console.log(`memory: ${memory.peak} MB at most, ${memory.own} MB of it not the model file`);
     await assistant.unload().catch(() => {});
     native.kill();
-  });
+  }, 60_000);
 
   async function run(s: Scenario, group: string): Promise<void> {
     phone.done.length = 0;
+    phone.web.page = s.web ?? phone.web.page;
     const t = Date.now();
     let seen = -1;
     const mark = () => {
@@ -68,6 +113,11 @@ describe.skipIf(why)('the real model', () => {
       confirm: async () => (mark(), true),
     });
     const total = Date.now() - t;
+    for (const step of reply.steps) {
+      if (step.kind !== 'model' || step.stats.outputTokens < 8) continue;
+      const { inputTokens, inputMs, outputTokens, totalMs } = step.stats;
+      speeds.push({ read: (inputTokens / inputMs) * 1000, wrote: (outputTokens / (totalMs - inputMs)) * 1000 });
+    }
     const want = Object.entries(s.does ?? {}) as [ToolName, (i: unknown) => boolean][];
     const did = phone.done.filter((d) => !s.or?.includes(d.name));
     const usedOther = phone.done.some((d) => s.or?.includes(d.name));
@@ -78,43 +128,62 @@ describe.skipIf(why)('the real model', () => {
         .map(([name]) => `should ${name}`),
       ...did.filter((d) => !want.some(([name]) => name === d.name)).map((d) => `should not ${d.name}`),
       ...(reply.text.trim() ? [] : ['said nothing']),
+      ...(goesRound(reply.text) ? ['goes round in circles'] : reply.cut ? ['never comes to an end'] : []),
       ...(s.reply && !s.reply.test(reply.text) ? [`reply should match ${s.reply}`] : []),
+      ...(s.not?.test(reply.text) ? [`reply should not match ${s.not}`] : []),
       ...(/<\||\|>|tool_call|<think/.test(reply.text) ? ['markers in the reply'] : []),
     ];
     rows.push({ group, ok: !problems.length, seen, total });
+    const wrong = reply.steps.flatMap((x) => (x.kind === 'tool' && !phone.done.some((d) => d.name === x.name) ? [`${x.name}${JSON.stringify(x.args)}`] : []));
     const did_ = phone.done.map((d) => `${d.name}${JSON.stringify(d.input)}`).join(' ');
     console.log(
       `${problems.length ? 'BAD' : 'ok '} ${String(seen).padStart(5)} ${String(total).padStart(5)} ms  ${s.say}\n` +
-        `      ${did_ ? `[${did_}] ` : ''}→ ${reply.text.replace(/\n/g, ' ⏎ ')}${problems.length ? `\n      !! ${problems.join('; ')}` : ''}`,
+        `      ${did_ ? `[${did_}] ` : ''}→ ${reply.text.replace(/\n/g, ' ⏎ ')}${problems.length ? `\n      !! ${problems.join('; ')}${wrong.length ? ` (asked for, but not run: ${wrong.join(' ')})` : ''}` : ''}`,
     );
   }
 
   it('handles one-off requests', async () => {
-    for (const s of SCENARIOS.filter(wanted)) {
+    for (const s of SCENARIOS.filter(wanted).filter(mine)) {
       await assistant.openChat([]);
       await run(s, Object.keys(s.does ?? {}).length ? 'phone' : 'chat');
     }
     const wrong = rows.filter((r) => !r.ok).length;
     expect(wrong).toBeLessThanOrEqual(3);
-  }, 900_000);
+  }, LONG);
 
   it('handles requests the instructions were not chosen for', async () => {
     const before = rows.length;
-    for (const s of UNSEEN.filter(wanted)) {
+    for (const s of UNSEEN.filter(wanted).filter(mine)) {
       await assistant.openChat([]);
       await run(s, 'unseen');
     }
     expect(rows.slice(before).filter((r) => !r.ok).length).toBeLessThanOrEqual(UNSEEN.length / 4);
-  }, 900_000);
+  }, LONG);
 
   it('keeps track of a conversation', async () => {
     const before = rows.length;
-    for (const c of CONVERSATIONS.filter((x) => x.some(wanted))) {
+    for (const c of CONVERSATIONS.filter((x) => x.some(wanted)).filter(mine)) {
       await assistant.openChat([]);
       for (const s of c) await run(s, 'conversation');
     }
     expect(rows.slice(before).filter((r) => !r.ok).length).toBeLessThanOrEqual(1);
-  }, 600_000);
+  }, LONG);
+
+  // How good the replies are is for a person to judge; these only count.
+  it.each([
+    ['lookup', LOOKUPS],
+    ['everyday', EVERYDAY],
+  ] as const)('everyday use: %s', async (group, conversations) => {
+    const before = rows.length;
+    for (const c of conversations.filter((x) => x.some(wanted)).filter(mine)) {
+      await assistant.openChat([]);
+      phone.web.page = undefined;
+      for (const s of c) await run(s, group);
+    }
+    phone.web.page = undefined;
+    const part = rows.slice(before);
+    expect(part.filter((r) => !r.ok).length).toBeLessThanOrEqual(part.length / 4);
+  }, LONG);
 
   it('keeps conversations apart', async () => {
     await assistant.openChat([
@@ -127,9 +196,9 @@ describe.skipIf(why)('the real model', () => {
     console.log(`same chat: “${first.text}”\nnew chat:  “${second.text}”`);
     expect(first.text).toMatch(/plum/i);
     expect(second.text).not.toMatch(/plum/i);
-  }, 120_000);
+  }, 300_000);
 
-  it('sees a picture, then goes on with the chat', async () => {
+  it.skipIf(!vision)('sees a picture, then goes on with the chat', async () => {
     await assistant.openChat([]);
     const t = Date.now();
     const seen = await assistant.look('What shapes and colours are these?', PICTURE, { onText: () => {} });
@@ -138,7 +207,7 @@ describe.skipIf(why)('the real model', () => {
     expect(seen.text).toMatch(/red/i);
     expect(seen.text).toMatch(/blue/i);
     expect(after.text).toMatch(/circle/i);
-  }, 120_000);
+  }, 300_000);
 
   it('stops at once and carries on afterwards', async () => {
     await assistant.openChat([]);
@@ -156,5 +225,5 @@ describe.skipIf(why)('the real model', () => {
     console.log(`stopped ${Date.now() - asked} ms after asking, ${asked - t} ms in: “${reply.text}”`);
     expect(reply.stopped).toBe(true);
     await run({ say: 'What is the capital of Japan?', does: {}, reply: /tokyo/i }, 'after stop');
-  }, 120_000);
+  }, 300_000);
 });
