@@ -10,7 +10,7 @@
 // step from one turn to the next is written as soon as a reply ends. What is
 // left when a message is sent is the message itself.
 import { Closing } from './closing';
-import { format as f, ReplyReader, type ToolCall, type Turn } from './format';
+import { format as gemma4, ReplyReader, type PromptFormat, type ToolCall, type Turn } from './format';
 import type { LoadInfo, LoadOptions, NativeEngine, StepStats, Style } from './native.types';
 import { AskUser, isTool, prepareCall, caveat, TOOL_SPECS, type Device, type Outcome } from './tools';
 
@@ -109,6 +109,7 @@ export class Assistant {
     private readonly native: NativeEngine,
     private readonly device: Device,
     private readonly clock: () => Date = now,
+    private readonly format: PromptFormat = gemma4,
   ) {}
 
   get isBusy(): boolean {
@@ -153,7 +154,7 @@ export class Assistant {
 
   private async prepare(): Promise<void> {
     const o = this.need();
-    const preface = f.preface(systemPrompt(this.clock(), o.extra), TOOL_SPECS);
+    const preface = this.format.preface(systemPrompt(this.clock(), o.extra), TOOL_SPECS);
     const wanted = JSON.stringify([preface, o.style]);
     if (wanted !== this.prepared) {
       this.prepared = '';
@@ -175,7 +176,7 @@ export class Assistant {
     }
     if (this.turns[start]?.role === 'assistant') start++;
     this.turns = this.turns.slice(start);
-    const s = await this.native.open(f.open(this.turns) + (this.voice ? VOICE_NOTE : ''));
+    const s = await this.native.open(this.format.open(this.turns) + (this.voice ? VOICE_NOTE : ''));
     this.position = s.position;
     this.open = true;
   }
@@ -234,7 +235,7 @@ export class Assistant {
     const { turns, chat } = this;
     let heard = [...turns.slice(-6).map((t) => t.content), message].join('\n');
     const done = new Map<string, string>();
-    let input = f.ask(message);
+    let input = this.format.ask(message);
     /** What the native side still has to be told before the next turn. */
     let closing: string | null = null;
     let owed = '';
@@ -261,6 +262,7 @@ export class Assistant {
         const reader = new ReplyReader(
           (s) => (closer ? closer.push(s) : show(s)),
           (name) => hooks.onIntent?.(name),
+          this.format.reply,
         );
         const before = reply.text;
         const stats = await this.native.generate(input, (s) => reader.push(s));
@@ -277,7 +279,7 @@ export class Assistant {
           reply.cut = stats.outputTokens >= o.style.maxTokens;
           // A lookup the model had nothing to add to still has an answer.
           if (owed && !reply.text.slice(before.length).trim()) say(owed);
-          closing = f.next(reply.cut);
+          closing = this.format.next(reply.cut);
           break;
         }
 
@@ -295,7 +297,7 @@ export class Assistant {
         if (last || (words.length === outcomes.length && !hasMore(message))) {
           if (!words.length) words.push("I couldn't finish that. Try asking for one thing at a time.");
           words.forEach(tell);
-          closing = f.settled(outcomes, words.join(' '));
+          closing = this.format.settled(outcomes, words.join(' '));
           break;
         }
         words.forEach(tell);
@@ -303,7 +305,7 @@ export class Assistant {
         // A lookup before an action was there to serve it; one after it is a question.
         if (found.length || words.length) owed = found.join('\n');
         heard += `\n${outcomes.map((x) => x.result).join('\n')}`; // an address a lookup found may be used
-        input = f.results(outcomes.map((x) => (x.say === undefined ? x : { name: x.name, result: x.result + ALREADY_TOLD })));
+        input = this.format.results(outcomes.map((x) => (x.say === undefined ? x : { name: x.name, result: x.result + ALREADY_TOLD })));
       }
     } catch (e) {
       this.open = false;
@@ -339,7 +341,7 @@ export class Assistant {
           if (reply.text.trim()) {
             this.turns.push({ role: 'user', content: told }, { role: 'assistant', content: reply.text.trim() });
           }
-          this.settle(reply.stopped || !reply.text.trim() ? null : f.told(told, reply.text));
+          this.settle(reply.stopped || !reply.text.trim() ? null : this.format.told(told, reply.text));
         }
         return reply;
       });

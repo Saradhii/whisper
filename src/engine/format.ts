@@ -4,7 +4,8 @@
 // The native engine only knows one running text (see TextEngine.kt), so what a
 // "user turn" or a "tool call" looks like is decided here. Everything is a pure
 // string function, and the reader below turns the model's text back into words
-// and tool calls while it streams.
+// and tool calls while it streams. Other model families write the same things
+// differently: see chatml.ts.
 
 export type ToolParam = {
   type: 'string' | 'integer' | 'boolean';
@@ -95,58 +96,76 @@ const MARKERS = /<\|[\w"]+\|?>|<[\w"]+\|>/g;
 const plain = (s: string): string => s.replace(MARKERS, ' ');
 
 export type ToolResult = { name: string; result: string };
-const results = (rs: ToolResult[]): string =>
-  rs
-    .map((r) => `<|tool_response>response:${r.name}{value:${Q}${plain(r.result)}${Q}}<tool_response|>`)
-    .join('');
-
-export const format = {
+/** Everything about a model family's way of writing. */
+export type PromptFormat = {
   /** Instructions and tools: evaluated once per app start. */
-  preface: (system: string, tools: ToolSpec[]): string =>
-    `<|turn>system\n${system}${tools.length ? '\n\n' + tools.map(declare).join('') : ''}<turn|>\n`,
-
+  preface(system: string, tools: ToolSpec[]): string;
   /** What a chat opens with: earlier turns, then the start of the user's turn. */
-  open: (history: Turn[]): string =>
-    history
-      .map((t) => `<|turn>${t.role === 'user' ? 'user' : 'model'}\n${plain(t.content).trim()}<turn|>\n`)
-      .join('') + '<|turn>user\n',
-
+  open(history: Turn[]): string;
   /** The user's words, up to where the model starts to answer. */
-  ask: (text: string): string => `${plain(text).trim()}<turn|>\n<|turn>model\n`,
-
+  ask(text: string): string;
   /**
    * From the end of a reply to the start of the next user turn. The token that
    * ended the reply is already part of the model's state; `cut` says the reply
    * hit the length limit instead, so there is no such token yet.
    */
-  next: (cut: boolean): string => `${cut ? '<turn|>' : ''}\n<|turn>user\n`,
-
+  next(cut: boolean): string;
   /** Tool results, up to where the model carries on. */
-  results,
-
+  results(rs: ToolResult[]): string;
   /** A tool result answered by the app itself, ready for the next user turn. */
-  settled: (rs: ToolResult[], reply: string): string => `${results(rs)}${plain(reply)}<turn|>\n<|turn>user\n`,
-
+  settled(rs: ToolResult[], reply: string): string;
   /** A whole turn that was answered elsewhere, from inside a user turn to the next one. */
-  told: (question: string, reply: string): string =>
+  told(question: string, reply: string): string;
+  /** How to read the model's text back. */
+  reply: ReplyShape;
+};
+export type Span = { open: string; close: string };
+export type ReplyShape = {
+  call: Span;
+  thought: Span;
+  /** Everything that can end a turn; never shown. */
+  ends: readonly string[];
+  /** Finds the name in a call that is still being written. */
+  calling: RegExp;
+  /** What is between `call.open` and `call.close`. Empty when it makes no sense. */
+  parse(body: string): ToolCall[];
+};
+
+const results = (rs: ToolResult[]): string =>
+  rs
+    .map((r) => `<|tool_response>response:${r.name}{value:${Q}${plain(r.result)}${Q}}<tool_response|>`)
+    .join('');
+
+/** Gemma 4. */
+export const format: PromptFormat = {
+  preface: (system, tools) =>
+    `<|turn>system\n${system}${tools.length ? '\n\n' + tools.map(declare).join('') : ''}<turn|>\n`,
+  open: (history) =>
+    history
+      .map((t) => `<|turn>${t.role === 'user' ? 'user' : 'model'}\n${plain(t.content).trim()}<turn|>\n`)
+      .join('') + '<|turn>user\n',
+  ask: (text) => `${plain(text).trim()}<turn|>\n<|turn>model\n`,
+  next: (cut) => `${cut ? '<turn|>' : ''}\n<|turn>user\n`,
+  results,
+  settled: (rs, reply) => `${results(rs)}${plain(reply)}<turn|>\n<|turn>user\n`,
+  told: (question, reply) =>
     `${plain(question).trim()}<turn|>\n<|turn>model\n${plain(reply).trim()}<turn|>\n<|turn>user\n`,
+  reply: {
+    call: { open: '<|tool_call>', close: '<tool_call|>' },
+    thought: { open: '<|channel>', close: '<channel|>' },
+    ends: ['<turn|>', '<|tool_response>'],
+    calling: /call:([\w.]+)\{/,
+    parse: parseCall,
+  },
 };
 
 // ---------------------------------------------------------------------------
 // Reading the model's text back
 
-const CALL = { open: '<|tool_call>', close: '<tool_call|>' };
-const THOUGHT = { open: '<|channel>', close: '<channel|>' };
-/** Everything that can end a turn; never shown. */
-const ENDS = ['<turn|>', '<|tool_response>'].map((open) => ({ open, close: '' }));
-type Span = { open: string; close: string };
-const SPANS: Span[] = [CALL, THOUGHT, ...ENDS];
-const LONGEST = Math.max(...SPANS.map((m) => m.open.length)) - 1;
-
-function parseCall(body: string): ToolCall | null {
+function parseCall(body: string): ToolCall[] {
   const m = /^\s*(?:call:)?([\w.]+)\s*\{([\s\S]*)\}\s*$/.exec(body);
   const args = m && parseArgs(m[2]!);
-  return args && { name: m[1]!, args };
+  return args ? [{ name: m[1]!, args }] : [];
 }
 
 /**
@@ -161,12 +180,18 @@ export class ReplyReader {
   private buf = '';
   private inside: Span | null = null;
   private announced = false;
+  private readonly spans: Span[];
+  private readonly longest: number;
 
   constructor(
     private readonly onText: (s: string) => void,
     /** The model has begun a call; its arguments are still being written. */
     private readonly onCall: (name: string) => void = () => {},
-  ) {}
+    private readonly shape: ReplyShape = format.reply,
+  ) {
+    this.spans = [shape.call, shape.thought, ...shape.ends.map((open) => ({ open, close: '' }))];
+    this.longest = Math.max(...this.spans.map((m) => m.open.length)) - 1;
+  }
 
   push(chunk: string): void {
     this.buf += chunk;
@@ -182,8 +207,8 @@ export class ReplyReader {
       if (this.inside) {
         const end = this.buf.indexOf(this.inside.close);
         if (end < 0) {
-          if (this.inside === CALL && !this.announced) {
-            const name = /call:([\w.]+)\{/.exec(this.buf)?.[1];
+          if (this.inside === this.shape.call && !this.announced) {
+            const name = this.shape.calling.exec(this.buf)?.[1];
             if (name) {
               this.announced = true;
               this.onCall(name);
@@ -191,13 +216,13 @@ export class ReplyReader {
           }
           // A call whose closing marker was swallowed as the end of the turn
           // is still a whole call.
-          if (last && this.inside === CALL) this.take(this.buf);
+          if (last && this.inside === this.shape.call) this.take(this.buf);
           if (last) this.buf = '';
           return;
         }
         const body = this.buf.slice(0, end);
         this.buf = this.buf.slice(end + this.inside.close.length);
-        if (this.inside === CALL) this.take(body);
+        if (this.inside === this.shape.call) this.take(body);
         this.inside = null;
         this.announced = false;
         continue;
@@ -206,7 +231,7 @@ export class ReplyReader {
       // The earliest marker in what is left, if any.
       let at = -1;
       let found: Span | null = null;
-      for (const m of SPANS) {
+      for (const m of this.spans) {
         const i = this.buf.indexOf(m.open);
         if (i >= 0 && (at < 0 || i < at)) {
           at = i;
@@ -229,9 +254,9 @@ export class ReplyReader {
 
   /** Length of the tail that could be the start of a marker. */
   private maybeMarker(): number {
-    for (let n = Math.min(LONGEST, this.buf.length); n > 0; n--) {
+    for (let n = Math.min(this.longest, this.buf.length); n > 0; n--) {
       const tail = this.buf.slice(-n);
-      if (SPANS.some((m) => m.open.startsWith(tail))) return n;
+      if (this.spans.some((m) => m.open.startsWith(tail))) return n;
     }
     return 0;
   }
@@ -245,7 +270,6 @@ export class ReplyReader {
   }
 
   private take(body: string): void {
-    const call = parseCall(body);
-    if (call) this.calls.push(call);
+    this.calls.push(...this.shape.parse(body));
   }
 }

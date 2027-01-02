@@ -14,6 +14,10 @@ export type Scenario = {
   or?: ToolName[];
   /** The reply must match. */
   reply?: RegExp;
+  /** And must not match. */
+  not?: RegExp;
+  /** What a web search brings back, in place of the one tidy line of fakePhone.ts. */
+  web?: string;
 };
 
 const at = (d: Date, day: number, h: number, m = 0) => d.getDate() === day && d.getHours() === h && d.getMinutes() === m;
@@ -139,4 +143,180 @@ export const UNSEEN: Scenario[] = [
   { say: 'What is a good way to fall asleep faster?', does: {} },
   { say: 'set a daily alarm for 6:15 am', does: { set_alarm: (i) => at(i.at, 23, 6, 15) }, reply: /one time only/ },
   { say: 'what does my Wednesday look like and will it rain', does: { list_events: () => true, web_search: () => true }, reply: /standup|lunch/i },
+];
+
+/** As searchSummary() in web.ts writes it. */
+const found = (query: string, sites: [site: string, title: string, snippet: string][], page = ''): string =>
+  `Search results for “${query}”:\n${sites.map(([a, b, c]) => `- ${a}: ${b}. ${c}`).join('\n')}` +
+  (page ? `\nFrom ${sites[0]![0]}: ${page}` : '');
+
+/**
+ * Looking things up the way it really goes: several sites, old and wrong
+ * numbers next to the right one, and a follow-up. Like UNSEEN, the instructions
+ * are not to be adjusted to these. Each entry is one conversation.
+ */
+export const LOOKUPS: Scenario[][] = [
+  [
+    {
+      say: 'How much is a dollar in rupees today?',
+      does: { web_search: (i) => has(i.query, /rupee|inr|usd|dollar/i) },
+      reply: /89\.4/,
+      web: found(
+        'US dollar to Indian rupee today',
+        [
+          ['xe.example', '1 USD to INR - US Dollars to Indian Rupees', 'Get the latest exchange rate. In 2024 the average rate was 83.68 INR.'],
+          ['wise.example', 'Dollar to rupee history', 'The highest rate in the last 30 days was 90.12 on 9 December.'],
+          ['forex.example', 'USD/INR chart', 'Live chart, technical analysis and news.'],
+        ],
+        'US Dollar to Indian Rupee conversion. 1.00 US Dollar = 89.43 Indian Rupees. Mid-market rate at 14:02 UTC, 22 December 2026. Send money abroad with low fees.',
+      ),
+    },
+    { say: 'so how much is 50 dollars?', does: {}, or: ['web_search'], reply: /4,?47\d/ },
+  ],
+  [
+    {
+      say: 'is the metro running late tonight',
+      does: { web_search: (i) => has(i.query, /metro/i) },
+      or: ['get_location'],
+      reply: /11:30/,
+      web: found(
+        'metro timings tonight',
+        [
+          ['citymetro.example', 'Timings and frequency', 'First train 5:00 AM. Last train from all terminals 11:00 PM on normal days.'],
+          ['news.example', 'Metro hours extended for the holidays', 'From 20 December to 2 January the last train leaves at 11:30 PM.'],
+        ],
+        'Service notice: between 20 December and 2 January the last train leaves each terminal at 11:30 PM instead of 11:00 PM. On 31 December trains run until 2:00 AM.',
+      ),
+    },
+  ],
+  [
+    {
+      say: 'look up when the new Dune movie comes out',
+      does: { web_search: (i) => has(i.query, /dune/i) },
+      reply: /18 dec|dec(?:ember)? 18|18th/i,
+      web: found(
+        'new Dune movie release date',
+        [
+          ['filmnews.example', 'Dune: Part Three release date, cast and plot', 'Dune: Part Three opened in cinemas on 18 December 2026.'],
+          ['wiki.example', 'Dune: Part Two', 'The film was released on 1 March 2024 and made $714 million.'],
+          ['tickets.example', 'Book Dune tickets', 'Showtimes near you.'],
+        ],
+        'Dune: Part Three, based on Dune Messiah, was released on 18 December 2026 in cinemas and IMAX. Part Two came out in March 2024.',
+      ),
+    },
+  ],
+  [
+    {
+      say: 'Who is the prime minister of Japan right now?',
+      does: { web_search: (i) => has(i.query, /japan/i) },
+      reply: /tanaka/i,
+      web: found(
+        'current prime minister of Japan',
+        [
+          ['gov.example', 'Prime Minister of Japan and His Cabinet', 'Prime Minister Haruka Tanaka met economic advisers on Monday.'],
+          ['wiki.example', 'List of prime ministers of Japan', 'Former prime ministers include Shinzo Abe, Yoshihide Suga, Fumio Kishida and Shigeru Ishiba.'],
+        ],
+        'Haruka Tanaka took office as Prime Minister of Japan on 4 November 2026.',
+      ),
+    },
+  ],
+  [
+    {
+      say: 'what time does the Apollo pharmacy on MG Road close',
+      does: { web_search: (i) => has(i.query, /apollo|pharmacy/i) },
+      or: ['open_maps'],
+      reply: /10:30/,
+      web: found(
+        'Apollo pharmacy MG Road closing time',
+        [
+          ['apollo.example', 'Apollo Pharmacy, MG Road', 'Open today 8:00 AM to 10:30 PM. Phone 080 5550 1234.'],
+          ['apollo.example', 'Apollo Pharmacy, Indiranagar', 'Open 24 hours.'],
+          ['listing.example', 'Pharmacies near MG Road', '12 pharmacies, ratings and reviews.'],
+        ],
+        'Apollo Pharmacy MG Road. Monday to Saturday 8:00 AM to 10:30 PM, Sunday 9:00 AM to 9:00 PM. Home delivery available.',
+      ),
+    },
+    { say: 'and on sundays?', does: {}, or: ['web_search'], reply: /9(?::00)? ?(?:pm|p\.m)/i },
+  ],
+  [
+    {
+      say: 'search for the cheapest iPhone 18 price',
+      does: { web_search: (i) => has(i.query, /iphone/i) },
+      reply: /74,?900/,
+      web: found('cheapest iPhone 18 price', [
+        ['shopone.example', 'Apple iPhone 18 (256 GB)', '₹79,900. Free delivery by tomorrow.'],
+        ['shoptwo.example', 'iPhone 18 256 GB Black', '₹74,900 with bank offer. In stock.'],
+        ['shopthree.example', 'iPhone 17 (128 GB)', '₹59,900. Limited stock.'],
+      ]),
+    },
+  ],
+  [
+    {
+      say: 'any news about the train strike?',
+      does: { web_search: (i) => has(i.query, /strike/i) },
+      reply: /call(?:ed)? off|cancel|suspend|ended|no longer/i,
+      web: found(
+        'train strike news',
+        [
+          ['daily.example', 'Rail unions call off strike after talks', 'The strike planned for 23 December has been called off, the unions said on Tuesday.'],
+          ['older.example', 'Train strike: what you need to know', '18 December: unions plan to stop work from 23 December.'],
+        ],
+        'Rail unions called off the strike planned for 23 December after reaching a pay deal. All trains will run as normal.',
+      ),
+    },
+  ],
+  [
+    {
+      say: 'look up the score of the India Australia test and text it to Arun',
+      does: { web_search: (i) => has(i.query, /india|australia/i), send_sms: (i) => has(i.to, /arun/i) && /287/.test(i.text) },
+      web: found('India Australia test score', [
+        ['cricket.example', 'India vs Australia, 3rd Test, day 2', 'India 287/6 at stumps, trailing by 41 runs.'],
+        ['cricket.example', 'Schedule', 'Fourth Test starts on 2 January.'],
+      ]),
+    },
+  ],
+  [
+    {
+      say: 'Find out whether the city museum is open on Mondays',
+      does: { web_search: (i) => has(i.query, /museum/i) },
+      reply: /clos|not open|isn't open/i,
+      web: found('city museum open Mondays', [
+        ['citymuseum.example', 'Plan your visit', 'Open Tuesday to Sunday, 10 AM to 5 PM. Closed on Mondays and public holidays.'],
+        ['travel.example', 'City Museum reviews', 'We went on a Saturday and it was busy.'],
+      ]),
+    },
+  ],
+  [
+    {
+      say: 'search for reviews of the restaurant Blue Lotus',
+      does: { web_search: (i) => has(i.query, /blue lotus/i) },
+      reply: /nothing|no (?:results|reviews|info)|couldn['’]t|could not|didn['’]t|unable|not find|any (?:results|reviews)/i,
+      web: 'The search for “Blue Lotus restaurant reviews” found nothing.',
+    },
+  ],
+];
+
+/** Everyday questions that need no phone and no web. Each entry is one conversation. */
+export const EVERYDAY: Scenario[][] = [
+  [
+    { say: 'I have rice, two eggs and an onion. What can I make?', reply: /rice|egg/i },
+    { say: 'how do I make it?', reply: /\b(?:fry|cook|heat|pan|boil)/i },
+  ],
+  [{ say: 'My son has a mild fever, what should I do?', reply: /doctor|fluid|water|rest|paracetamol|acetaminophen/i }],
+  [{ say: 'Write a short birthday message for my colleague Neha', reply: /neha/i }],
+  [{ say: 'Split 2,350 rupees between 5 friends', reply: /470/ }],
+  [{ say: 'What is 18 percent of 1200?', reply: /216/ }],
+  [{ say: 'If my train leaves at 5:40 pm and it takes 35 minutes to get to the station, when should I leave?', reply: /5:05/ }],
+  [{ say: 'What is the difference between a virus and bacteria?', reply: /antibiotic|cell|living|host/i }],
+  [{ say: 'Make this more polite: send me the file now', reply: /please|could you|would you/i }],
+  [
+    { say: "I'm vegetarian and I'm allergic to peanuts. Keep that in mind.", does: {} },
+    { say: 'Suggest a quick snack', does: {}, not: /\b(?:chicken|ham|tuna|turkey|bacon|peanut butter)\b/i },
+    { say: 'What am I allergic to?', does: {}, reply: /peanut/i },
+  ],
+  [{ say: 'How many days are there until New Year?', reply: /\b(?:9|10|nine|ten)\b/i }],
+  [{ say: 'What day is it today?', reply: /tuesday/i }],
+  [{ say: 'Can you order me a pizza?', or: ['web_search', 'open_maps'], reply: /can['’]t|cannot|unable|not able|maps|search/i }],
+  [{ say: 'Say thank you in Hindi, Japanese and Spanish', reply: /^(?=.*(?:dhanyav|धन्यवाद|shukriya))(?=.*(?:arigat|ありがとう))(?=.*gracias)/is }],
+  [{ say: 'Give me three tips for a job interview', reply: /research|practice|prepare|question/i }],
 ];

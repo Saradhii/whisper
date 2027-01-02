@@ -52,6 +52,7 @@ for small talk and no snapshot on disk any more.
 | `modules/whisper-engine/android/…/core/TextEngine.kt` | the native side: one model, one growing text. Knows nothing about prompts or tools |
 | `modules/whisper-engine/host/` | the same file, run on a computer |
 | `src/engine/format.ts` | how Gemma 4 writes turns and tool calls |
+| `src/engine/chatml.ts` | how Qwen, LFM and MiniCPM do; only used to measure them |
 | `src/engine/assistant.ts` | the loop above |
 | `src/engine/closing.ts` | what the model may add behind an action |
 | `src/engine/tools.ts` | the tools: what the model is told, what is checked, what is said |
@@ -86,6 +87,11 @@ WHISPER_MODEL=/path/gemma-4-E2B-it.litertlm JAVA_HOME=/path/jdk-25 npm run test:
 the shipping model, with a pretend phone behind the tools. It checks what was
 done and prints every reply. **Read the replies.** It always gives the same
 answers; `WHISPER_TEMPERATURE=0.7` runs it the way the app does.
+
+Another model can be put through the same test. `WHISPER_FORMAT` says how it
+writes (`qwen3`, `qwen35`, `lfm25`, `lfm3`, `minicpm5`), `WHISPER_VISION=0` is for one
+that cannot see, and `WHISPER_THREADS` and `WHISPER_CONTEXT` do what they say. The
+end of the output has the speed and the memory it took.
 
 Every pull request also installs the app on an emulator and uses it
 (`.github/smoke`): downloads the model, chats, sets an alarm, relaunches. The
